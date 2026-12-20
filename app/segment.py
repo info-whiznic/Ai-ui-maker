@@ -78,13 +78,17 @@ def auto_sky(img: Image.Image, tol: int = 5):
     a = cv2.GaussianBlur(np.array(small), (0, 0), 1.2)
     h, w = a.shape[:2]
     out = np.zeros((h, w), np.uint8)
+    # outlines are barriers: pale skies next to white walls would otherwise merge with them
+    edges = cv2.Canny(cv2.cvtColor(a, cv2.COLOR_RGB2GRAY), 25, 70)
+    edges = cv2.dilate(edges, np.ones((3, 3), np.uint8)) > 0
     for sx in np.linspace(0.05, 0.95, 7):                       # seeds along the top edge
         seed = (int(sx * (w - 1)), 1)
-        if out[seed[1], seed[0]]:
+        if out[seed[1], seed[0]] or edges[seed[1], seed[0]]:
             continue
         m = np.zeros((h + 2, w + 2), np.uint8)
-        cv2.floodFill(a.copy(), m, seed, (0, 0, 0), (tol,) * 3, (tol,) * 3, 4 | cv2.FLOODFILL_MASK_ONLY | (255 << 8))
-        out |= m[1:-1, 1:-1]
+        m[1:-1, 1:-1][edges] = 1                                # barrier value 1
+        cv2.floodFill(a.copy(), m, seed, (0, 0, 0), (tol,) * 3, (tol,) * 3, 4 | cv2.FLOODFILL_MASK_ONLY | (2 << 8))
+        out |= (m[1:-1, 1:-1] == 2).astype(np.uint8) * 255
     # reject anything whose colour differs from the sky seen at the image sides on the same row (roofs, walls)
     lab = cv2.cvtColor(a, cv2.COLOR_RGB2LAB).astype(np.float32)
     edge_cols = np.r_[0:max(2, w // 25), w - max(2, w // 25):w]

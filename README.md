@@ -50,6 +50,19 @@ with **Stable Diffusion + ControlNet** (canny edges and/or depth keep the geomet
 - **Projects and edit history.** Group renders into projects (stored in your browser) and filter the history; the Objects editor shows the chain of edits behind the image you are editing, with *Step back*.
 - **Compare and export.** *Slide compare* for any two favourites, a one-page client **PDF** per render, and spec briefs with V-Ray / Lumion / D5 material hints (naming hints, not imported materials).
 
+### Third round: matching, sun, scatter, sharing
+
+![uploaded massing sketch: select the timber block, swap sky, oak, sun and shadow](examples/massing_model_tools.png)
+
+- **Auto material match.** *Suggest best match* ranks the library against your selected surface, or against a photo of a material you upload (colour plus texture: detail, direction, pattern density). It then tints the chosen material to the surface colour (*Tint material to a colour*). On photos of library-like materials the right one is in the top 3; on flat-coloured SketchUp faces there is no texture to read, so treat the suggestions as a starting point.
+- **Glass: sky + street.** *Reflection shows: Sky + street* mirrors the render's own ground strip below a horizon and gives each pane a slightly different slice. Still a 2D effect.
+- **Sun and shadows.** Pick a sky style (or set direction, height, softness) and the building's shadow is cast on the ground with a lit facade side. It is a 2D approximation for front-on views: no geometry is known. Overcast and night cast nothing. Set the *ground line* where the building meets the ground.
+- **Scatter + packs.** Import a zip of photos (people, plants, cars) into a category, paint a footpath or lawn, and place N copies sized by depth (larger toward the bottom of the painted area). No cut-out photos ship with the app; bring your own.
+- **Server-side projects.** Projects now live on the server (`outputs/projects`), so any browser sees them. Old browser-only projects migrate automatically.
+- **Client review link.** *Share* on a render, or *Share favourites with client*, creates an unguessable link (`/review/<token>`) where the client sees the options, votes, comments and drags a before/after slider. It works without `APP_PASSWORD`; everything else stays locked, including raw `/outputs`. Treat the link as semi-private: anyone who has it can comment.
+- **Look packs.** *Export* / *Import* next to Saved setups share your setups as a JSON file.
+- **Fixes found while testing.** Changing the input photo no longer silently drops the reference photo; chained edits with *Upscale 2×* no longer double the image forever (edits stop upscaling past 2600 px); auto sky detection now stops at outlines, so pale skies no longer merge into white walls.
+
 ## Run
 ```bash
 pip install -r requirements.txt
