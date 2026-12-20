@@ -22,6 +22,10 @@ with **Stable Diffusion + ControlNet** (canny edges and/or depth keep the geomet
 - **Object photo placement (reliable)**: in the Objects panel choose *Use my object photo*, upload a photo of the real swing/sofa/etc. (transparent PNG, or a plain background that is cut out automatically), paint the spot, pick an anchor (stands on floor / hangs from above / centre). The app scales it to the painted box, matches colours to the scene, adds a shadow, and optionally runs a light AI pass to blend the lighting. The object is guaranteed to appear, unlike pure AI drawing. API: `POST /api/place_object`.
 - **Spec export**: the *Spec* button on a result downloads a Markdown brief (palette with names and hex, materials per part, lighting setup hints, extras, AI settings, scores, prompt) to recreate the look in V-Ray / Lumion / D5. API: `GET /api/export/{job_id}/{index}`.
 - **Jobs survive restarts**: finished jobs are served from `outputs/history.json` after a server restart (running/queued jobs are still lost).
+- **Exact texture paste (no AI)**: Objects panel -> *Paste an exact texture / pattern*: upload e.g. a crop of your jaali gate panel and paint the gate; it is pasted exactly (stretch or tile) with the render's own light and shadow kept on it. See `examples/texture_and_text_before_after.png` (real render, gate pattern from the reference).
+- **Real text (no AI)**: *Add real text* renders a name plate such as "Moliya Family" (font, colour, raised/engraved/flat/glow) auto-sized into the painted box. Stable Diffusion can't spell, this can.
+- **Object library**: save an object photo once ("Save to library as"), reuse it from the *Saved objects* list.
+- **Before/after slider**, **favourites (star) + side-by-side compare**, and **saved setups** (palette, styles, materials, settings; stored in your browser).
 - **Refine**: click "Refine this" on an option to lock its seed, edit the prompt, and re-render the same composition.
 
 ## Run
@@ -72,5 +76,20 @@ Closer results: use SDXL on a GPU, Canny + Depth, a reference render as the styl
 ## Tests
 ```bash
 pip install pytest httpx
-pytest -q tests        # mock mode, no GPU needed (15 tests: presets, scoring, depth regression, compositing, inpaint/place/export/history APIs)
+pytest -q tests        # mock mode, no GPU needed (21 tests: presets, scoring, depth regression, compositing, texture/text/library, inpaint/place/export/history APIs, job persistence, password, upload limit)
 ```
+
+
+## Deploy and share
+```bash
+docker compose up --build            # NVIDIA GPU + nvidia-container-toolkit; http://localhost:8000
+```
+| Env var | Meaning |
+|---|---|
+| `DEFAULT_ENGINE` | `sd15` or `sdxl` |
+| `APP_PASSWORD` | require a password for everything (HTTP Basic, any username). Use HTTPS in front of it. |
+| `MAX_UPLOAD_MB` | upload size limit (default 25) |
+| `RETENTION_DAYS` | delete renders older than N days at startup (0 = keep) |
+| `HF_TOKEN`, `HF_HOME` | Hugging Face token / model cache folder |
+
+The Docker files are written but have **not been built or run** (no Docker daemon was available while developing). The same image should work on any GPU host (RunPod, Vast.ai, a cloud VM). CI (`.github/workflows/tests.yml`) runs the tests on every push and PR. Jobs are saved to `outputs/jobs/`; after a restart finished jobs are still available and interrupted ones are marked as such.
