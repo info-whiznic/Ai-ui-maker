@@ -108,3 +108,38 @@ def auto_sky(img: Image.Image, tol: int = 5):
     out = cv2.dilate(out, np.ones((3, 3), np.uint8))
     frac = float((out > 0).mean())
     return Image.fromarray(out).resize((w0, h0), Image.NEAREST), frac
+
+
+def select_by_id(idimg: Image.Image, x: float, y: float, hue_tol: float = 2.0):
+    """SketchUp ID pass: every material was painted a different saturated hue. Selecting by hue ignores the
+    light/shadow shading SketchUp still applies to the flat colours. Returns (mask 'L' at the ID image size, fraction)."""
+    a = np.array(idimg.convert("RGB")); h, w = a.shape[:2]
+    hsv = cv2.cvtColor(a, cv2.COLOR_RGB2HSV)
+    px, py = min(w - 1, max(0, int(x * w))), min(h - 1, max(0, int(y * h)))
+    if hsv[py, px, 1] < 90 or hsv[py, px, 2] < 40:
+        return Image.new("L", (w, h), 0), 0.0              # clicked background / outline / unpainted
+    hh = hsv[..., 0].astype(np.int16); d = np.abs(hh - int(hsv[py, px, 0])); d = np.minimum(d, 180 - d)
+    sel = (d <= hue_tol) & (hsv[..., 1] >= 90) & (hsv[..., 2] >= 40)
+    sel = cv2.morphologyEx(sel.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    return Image.fromarray(sel * 255), float(sel.mean())
+
+
+_sam = {}
+
+
+def select_sam(img: Image.Image, x: float, y: float):
+    """Optional AI segmenter (Segment Anything, point prompt). Downloads facebook/sam-vit-base on first use (~375 MB)."""
+    import torch
+    from transformers import SamModel, SamProcessor
+    if "m" not in _sam:
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        _sam["m"] = SamModel.from_pretrained("facebook/sam-vit-base").to(dev).eval()
+        _sam["p"] = SamProcessor.from_pretrained("facebook/sam-vit-base"); _sam["d"] = dev
+    w, h = img.size
+    inp = _sam["p"](img.convert("RGB"), input_points=[[[x * w, y * h]]], return_tensors="pt").to(_sam["d"])
+    with torch.no_grad():
+        out = _sam["m"](**inp)
+    masks = _sam["p"].image_processor.post_process_masks(out.pred_masks.cpu(), inp["original_sizes"].cpu(), inp["reshaped_input_sizes"].cpu())[0][0]
+    best = int(out.iou_scores.cpu()[0, 0].argmax())
+    m = masks[best].numpy().astype(np.uint8) * 255
+    return Image.fromarray(m), float((m > 0).mean())

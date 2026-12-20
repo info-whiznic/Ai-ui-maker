@@ -39,6 +39,17 @@ with **Stable Diffusion + ControlNet** (canny edges and/or depth keep the geomet
 - **SketchUp export script.** `tools/sketchup_export.rb` (also at `/api/sketchup_script`) adds *Extensions > AI Facade Export*: sharp PNGs of the current view or every Scene, optional straight-on front elevation, shadows off. Syntax-checked only; I could not run it inside SketchUp.
 - **Easier to use.** The sidebar starts in simple mode (advanced controls behind a checkbox), a 3-step guide, drag-and-drop or paste an image, Ctrl+Enter to generate, and *Quick draft* for a fast low-quality preview.
 
+### Second round: perspective, glass, exact selection, workflow
+
+![perspective brick on the side wall, dusk sky with glass reflection and window glow](examples/perspective_glass.png)
+
+- **Perspective-correct materials.** Tick *Perspective-correct* in the texture mode (corners are found automatically from your selection) or press *Pick the 4 corners myself* and click the corners clockwise from top-left. The material is warped onto that quad with the scene's shading kept. Automatic corners are only as good as the selection: a ragged selection gives a bad quad, so use the manual corners then.
+- **Glass: reflections and warm glow.** Select the panes, then *Glass* mode: reflect a chosen sky in the glass, light the windows warm from inside (each pane slightly different), and add a soft halo. It is a 2D effect (no real reflections of the surroundings).
+- **Better selection.** *Undo / Redo* (8 steps) in both editors. *Saved surfaces*: name a selection ("Front walls", "Windows") and load it later on the same view. *AI select (SAM)* is an optional engine for photoreal images; it downloads `facebook/sam-vit-base` (~375 MB) on first use and I have **not** run it on a real model, so treat it as untested.
+- **SketchUp ID pass (exact materials).** `tools/sketchup_idpass.rb` paints every material in its own saturated colour for the same camera and writes a legend. Give the PNG (and legend) to *Select surface* and a click selects the whole material exactly, by hue so SketchUp's shading does not matter. Selection by ID pass is tested with synthetic images; the Ruby script is syntax-checked only, not run inside SketchUp.
+- **Projects and edit history.** Group renders into projects (stored in your browser) and filter the history; the Objects editor shows the chain of edits behind the image you are editing, with *Step back*.
+- **Compare and export.** *Slide compare* for any two favourites, a one-page client **PDF** per render, and spec briefs with V-Ray / Lumion / D5 material hints (naming hints, not imported materials).
+
 ## Run
 ```bash
 pip install -r requirements.txt

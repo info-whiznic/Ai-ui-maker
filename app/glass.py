@@ -1,0 +1,35 @@
+"""Glass reflections and warm interior glow for selected window areas (no AI)."""
+import cv2
+import numpy as np
+from PIL import Image
+from .sky import make_sky
+
+
+def glass_effect(img, mask, style="day", reflect=0.4, glow=0.0, bloom=0.5, seed=5):
+    img = img.convert("RGB"); W, H = img.size
+    mk = cv2.GaussianBlur(np.array(mask.convert("L").resize((W, H))).astype(np.float32) / 255.0, (0, 0), 1.0)[..., None]
+    a = np.array(img).astype(np.float32)
+    out = a.copy()
+    if reflect > 0:
+        sky = np.array(make_sky(style, (W, H), seed)).astype(np.float32)
+        sky = cv2.GaussianBlur(sky, (0, 0), 6)
+        grad = np.linspace(0.75, 1.15, H, dtype=np.float32)[:, None, None]       # brighter toward the horizon
+        refl = sky * grad
+        keep = 0.45                                                                # keep some of the original pane (frames, depth)
+        mixed = a * keep + refl * (1 - keep)
+        out = out * (1 - mk * reflect) + mixed * mk * reflect
+    if glow > 0:
+        n, lbl = cv2.connectedComponents((mk[..., 0] > 0.5).astype(np.uint8), connectivity=8)
+        rng = np.random.default_rng(seed)
+        lit = np.zeros((H, W), np.float32)
+        for i in range(1, n):
+            lit[lbl == i] = 0.55 + 0.45 * rng.random()                              # each pane lit a little differently
+        yy = np.linspace(1.0, 0.7, H, dtype=np.float32)[:, None]
+        warm = np.array([255, 196, 120], np.float32)
+        layer = (lit * yy)[..., None] * warm
+        g = (mk * glow)
+        out = out * (1 - g) + (out * 0.25 + layer * 0.95) * g
+        if bloom > 0:
+            halo = cv2.GaussianBlur((lit * yy)[..., None] * warm * np.float32(1.0), (0, 0), max(3, W / 90)) * (1 - mk) * glow * bloom * 0.6
+            out = 255 - (255 - np.clip(out, 0, 255)) * (255 - np.clip(halo, 0, 255)) / 255      # screen blend
+    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
