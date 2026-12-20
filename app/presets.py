@@ -50,6 +50,7 @@ PRESETS = {
 
 # ---------- Custom materials / colours ----------
 COLOR_NAMES = {
+    "#9caf88": "sage green", "#f2e6d0": "warm cream", "#c25b3a": "burnt terracotta", "#2b3a55": "deep navy",
     "#f5deb3": "light beige", "#d2a679": "sandy beige", "#c8956d": "warm terracotta beige",
     "#a0522d": "terracotta brown", "#8b5a2b": "chocolate brown", "#ffffff": "pure white",
     "#e8e4dc": "off-white cream", "#9e9e9e": "mid grey", "#4a4a4a": "charcoal grey",
@@ -129,3 +130,41 @@ def build_custom(c: dict) -> str:
         if e in EXTRAS:
             parts.append(EXTRAS[e])
     return ", ".join(parts)
+
+
+# ---------- Colour combinations: one pick changes several parts together ----------
+# Same shape as the Customize panel's JSON, so manual picks can override any part.
+COMBOS = {
+    "beige_black": {"label": "Warm beige + black + wood", "swatch": ["#d2a679", "#111111", "#8b5a2b", "#4a4a4a"],
+                    "walls": {"color": "#d2a679", "texture": "rough plaster"}, "ceiling": {"material": "warm wooden slats"},
+                    "frames": {"color": "#111111"}, "gate": {"color": "#4a4a4a"}, "compound": {"color": "#e8e4dc"}},
+    "white_charcoal": {"label": "Modern white + charcoal", "swatch": ["#ffffff", "#4a4a4a", "#8b5a2b", "#111111"],
+                       "walls": {"color": "#ffffff", "texture": "smooth plaster"}, "ceiling": {"material": "warm wooden slats"},
+                       "frames": {"color": "#4a4a4a"}, "gate": {"color": "#111111"}, "compound": {"color": "#9e9e9e"}},
+    "terracotta_cream": {"label": "Terracotta + cream", "swatch": ["#c25b3a", "#f2e6d0", "#2b3a55", "#8b5a2b"],
+                         "walls": {"color": "#c25b3a", "texture": "rough plaster"}, "ceiling": {"color": "#f2e6d0"},
+                         "frames": {"color": "#2b3a55"}, "gate": {"color": "#8b5a2b"}, "compound": {"color": "#f2e6d0"}},
+    "sage_cream": {"label": "Sage green + cream", "swatch": ["#9caf88", "#f2e6d0", "#111111", "#c9a66b"],
+                   "walls": {"color": "#9caf88", "texture": "smooth plaster"}, "ceiling": {"material": "light wooden slats"},
+                   "frames": {"color": "#111111"}, "gate": {"color": "#c9a66b"}, "compound": {"color": "#f2e6d0"}},
+    "concrete_wood": {"label": "Grey concrete + wood", "swatch": ["#9e9e9e", "#8b5a2b", "#111111", "#4a4a4a"],
+                      "walls": {"color": "#9e9e9e", "texture": "concrete"}, "ceiling": {"material": "dark wooden slats"},
+                      "frames": {"color": "#111111"}, "gate": {"texture": "wood"}, "compound": {"color": "#4a4a4a"}},
+    "gold_navy": {"label": "Champagne + navy", "swatch": ["#c9a66b", "#2b3a55", "#f2e6d0", "#d4a017"],
+                  "walls": {"color": "#c9a66b", "texture": "travertine"}, "ceiling": {"color": "#f2e6d0"},
+                  "frames": {"color": "#2b3a55"}, "gate": {"color": "#2b3a55"}, "compound": {"color": "#c9a66b"}},
+}
+
+
+def merge_custom(combo: dict, user: dict) -> dict:
+    """Combo gives the defaults; anything the user set in the Customize panel wins (part by part)."""
+    out = {k: dict(v) if isinstance(v, dict) else v for k, v in combo.items() if k not in ("label", "swatch")}
+    for k, v in user.items():
+        if k == "extras":
+            continue
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = {**{kk: vv for kk, vv in out[k].items() if kk not in v}, **v}
+        else:
+            out[k] = v
+    out["extras"] = user.get("extras", [])
+    return out

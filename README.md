@@ -16,6 +16,7 @@ with **Stable Diffusion + ControlNet** (canny edges and/or depth keep the geomet
   Scores are relative guides for comparing options, not a pixel-exact "match percentage".
 - **Depth map**: Canny + Depth together hold the 3D layout (balcony overhang, recessed ground floor). Both maps are shown in the UI after a render. See `examples/depth_map.png`.
 - **Upscale 2x** (on by default): Swin2SR super-resolution, tiled so big images fit in memory; left = plain enlargement, right = upscaled: `examples/upscale_before_after.png`. Change the model with `SR_MODEL`.
+- **Colour combinations**: 6 palettes (warm beige + black + wood, modern white + charcoal, terracotta + cream, sage + cream, grey concrete + wood, champagne + navy). Tick several and the AI makes one option per combo, with the same seed so only the palette changes (`examples/color_combinations_same_seed.png`). Anything you set in Customize (e.g. a texture) overrides that part of the combo. API: `combos=beige_black,white_charcoal`.
 - **Refine**: click "Refine this" on an option to lock its seed, edit the prompt, and re-render the same composition.
 
 ## Run

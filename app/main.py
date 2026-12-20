@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
 from . import pipeline, scoring
-from .presets import BASE, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom
+from .presets import BASE, COMBOS, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "outputs"
@@ -29,6 +29,7 @@ def index():
 def config():
     return {"mock": pipeline.MOCK, "default_engine": os.getenv("DEFAULT_ENGINE", "sdxl"), "base": BASE, "negative": NEGATIVE,
             "engines": {k: {"label": v["label"], "steps": v["steps"], "guidance": v["guidance"]} for k, v in pipeline.ENGINES.items()},
+            "combos": {k: {"label": v["label"], "swatch": v["swatch"]} for k, v in COMBOS.items()},
             "textures": list(TEXTURES), "extras": EXTRAS,
             "presets": {k: v["label"] for k, v in PRESETS.items()}}
 
@@ -51,6 +52,7 @@ async def generate(
     ref_3: UploadFile = File(None), mask_3: UploadFile = File(None), scale_3: float = Form(0.7),
     upscale: int = Form(1),             # 1 = 2x super-resolution after rendering (sharper)
     autocrop: int = Form(1),            # 1 = crop to a portrait around the building (like the reference render)
+    combos: str = Form(""),             # comma list of colour-combination presets; one option per combo
     custom: str = Form("{}"),           # JSON: colours / textures / extras per building part
     engine: str = Form("sd15"),         # sd15 | sdxl
     steps: int = Form(0),               # 0 = engine default
@@ -90,28 +92,30 @@ async def generate(
     keys = [p for p in presets.split(",") if p in PRESETS] or ["dusk"]
     per_preset = max(1, min(per_preset, 4))
     try:
-        custom_txt = build_custom(json.loads(custom or "{}"))
+        custom_dict = json.loads(custom or "{}")
+        build_custom(custom_dict)                      # validate
     except Exception:
         raise HTTPException(400, "Bad custom JSON")
+    combo_keys = [c for c in combos.split(",") if c in COMBOS] or [""]   # "" = no combo (use Customize only)
 
-    settings = {"prompt": prompt, "negative": negative, "presets": ",".join(keys), "per_preset": per_preset,
+    settings = {"prompt": prompt, "negative": negative, "presets": ",".join(keys), "combos": ",".join(c for c in combo_keys if c), "per_preset": per_preset,
                 "modes": ",".join(mode_list), "engine": engine, "steps": steps, "guidance": guidance,
                 "control_scale": control_scale, "seed": seed, "custom": custom, "ref_scale": ref_scale,
                 "used_reference": ref_img is not None, "regions": len(regions)}
     eff_steps = steps or pipeline.ENGINES[engine]["steps"]
     settings["upscale"] = upscale
     job = {"id": uuid.uuid4().hex[:10], "source_id": sid, "status": "queued", "done": 0.0,
-           "total": float(len(keys) * per_preset * eff_steps), "options": [], "control_maps": {},
+           "total": float(len(keys) * len(combo_keys) * per_preset * eff_steps), "options": [], "control_maps": {},
            "error": None, "cancel": False, "created": time.time(), "started": None,
            "finished": None, "settings": settings, "stage": "Waiting for GPU"}
     JOBS[job["id"]] = job
     threading.Thread(target=_run_job, daemon=True, args=(
-        job, src, keys, prompt, custom_txt, negative, mode_list, per_preset, seed, steps, guidance,
+        job, src, keys, prompt, custom_dict, combo_keys, negative, mode_list, per_preset, seed, steps, guidance,
         control_scale, engine, ref_img, regions, ref_scale, upscale)).start()
     return {"job_id": job["id"], "source_id": sid}
 
 
-def _run_job(job, src, keys, prompt, custom_txt, negative, mode_list, per_preset, seed, steps, guidance,
+def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_list, per_preset, seed, steps, guidance,
              control_scale, engine, ref_img, regions, ref_scale, upscale=0):
     sid = job["source_id"]
 
@@ -126,9 +130,12 @@ def _run_job(job, src, keys, prompt, custom_txt, negative, mode_list, per_preset
                 raise InterruptedError("cancelled")
             job["status"], job["started"] = "running", time.time()
             for key in keys:
-                job["stage"] = f"Rendering {PRESETS[key]['label']}"
+              seeds = [seed + i if seed >= 0 else random.randint(0, 2**31 - 1) for i in range(per_preset)]  # same seeds for every combo => comparable
+              for ck in combo_keys:
+                combo = COMBOS.get(ck)
+                job["stage"] = f"Rendering {PRESETS[key]['label']}" + (f" · {combo['label']}" if combo else "")
+                custom_txt = build_custom(merge_custom(combo, custom_dict) if combo else custom_dict)
                 full = f"{prompt.strip()}, {custom_txt}, {PRESETS[key]['prompt']}, {BASE}".replace(", , ", ", ").strip(", ")
-                seeds = [seed + i if seed >= 0 else random.randint(0, 2**31 - 1) for i in range(per_preset)]
                 maps, imgs, used = pipeline.generate(
                     src, full, negative, mode_list, per_preset, seeds,
                     steps=steps, guidance=guidance, control_scale=control_scale, engine=engine,
@@ -144,7 +151,7 @@ def _run_job(job, src, keys, prompt, custom_txt, negative, mode_list, per_preset
                         job["stage"] = "Upscaling 2x"
                         im = pipeline.upscale(im)
                     im.save(OUT / name)
-                    job["options"].append({"preset": key, "label": PRESETS[key]["label"], "seed": sd,
+                    job["options"].append({"preset": key, "label": PRESETS[key]["label"] + (" · " + combo["label"] if combo else ""), "combo": ck, "swatch": combo["swatch"] if combo else [], "seed": sd,
                                            "url": f"/outputs/{name}", "prompt": full,
                                            "structure": struct,
                                            "color": col, "color_detail": col_detail})

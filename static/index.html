@@ -30,12 +30,16 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 .sc{display:flex;gap:8px;margin:6px 0 2px}.sc div{flex:1;background:#12141a;border-radius:8px;padding:6px 8px}.sc small{display:block;color:#9aa0ac;font-size:10px;text-transform:uppercase;letter-spacing:.05em}
 .sc b{font-size:18px}.sc i{display:block;height:4px;border-radius:9px;background:#2b2f38;margin-top:4px;overflow:hidden}.sc i u{display:block;height:100%}
 .maps{display:flex;gap:10px;margin:0 0 14px}.maps figure{width:150px}.maps figcaption{padding:5px 8px;font-size:11px}
+.cmb label{display:flex;align-items:center;gap:6px}.sw{display:inline-flex;gap:2px}.sw i{width:11px;height:11px;border-radius:3px;border:1px solid #0006;display:inline-block}
+.cg input[type=color]:not([data-on]){opacity:.35}
+.cmbrow{font-size:12px;color:#9aa0ac;margin-top:3px}
 </style></head><body>
 <aside>
 <h1>AI Facade Render Maker <span id="mock" class="badge" hidden>MOCK</span></h1>
 <label>1 · Input (3D model screenshot)</label><input type="file" id="file" accept="image/*">
 <label>2 · Your changes (prompt)</label>
 <textarea id="prompt" placeholder="e.g. beige plaster, wooden soffit ceiling, hanging swing on terrace, name plate 'Moliya Family'"></textarea>
+<label>Colour combinations <span style="text-transform:none;color:#6b7280">(AI proposes one option per combo; your Customize picks below override them)</span></label><div class="chips cmb" id="combos"></div>
 <details open><summary>Customize colours &amp; materials</summary>
 <div id="parts"></div><label>Extras</label><div class="chips" id="extras"></div></details>
 <details><summary>Reference image (copy an exact material)</summary>
@@ -71,7 +75,7 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 <h2>History</h2><div id="hist"><span style="font-size:12px">No renders yet.</span></div></main>
 <script>
 const $=id=>document.getElementById(id);let sourceId="";
-fetch('/api/config').then(r=>r.json()).then(c=>{$('mock').hidden=!c.mock;$('neg').value=c.negative;window.ENG=c.engines;buildParts(c);
+fetch('/api/config').then(r=>r.json()).then(c=>{$('mock').hidden=!c.mock;$('neg').value=c.negative;window.ENG=c.engines;buildParts(c);window.COMBOS=c.combos;$('combos').innerHTML=Object.entries(c.combos).map(([k,v])=>`<label><input type=checkbox value=${k}><span class=sw>${v.swatch.map(h=>`<i style="background:${h}"></i>`).join('')}</span>${v.label}</label>`).join('');
  $('engine').innerHTML=Object.entries(c.engines).map(([k,v])=>`<option value=${k}>${v.label}</option>`).join('');$('engine').value=c.default_engine||'sdxl';setEng();
  $('presets').innerHTML=Object.entries(c.presets).map(([k,v],i)=>`<label><input type=checkbox value=${k} ${i<3?'checked':''}>${v}</label>`).join('')});
 function setEng(){const e=ENG[$('engine').value];$('steps').value=e.steps;$('guid').value=e.guidance}
@@ -116,7 +120,7 @@ async function run(seedOverride,promptOverride,presetsOverride){
  if(f&&!sourceId)fd.append('image',f);else if(sourceId)fd.append('source_id',sourceId);else return alert('Choose an input image first');
  fd.append('prompt',promptOverride??$('prompt').value);fd.append('negative',$('neg').value);
  fd.append('presets',presetsOverride??[...document.querySelectorAll('#presets input:checked')].map(i=>i.value).join(','));
- fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());fd.append('upscale',$('upscale').checked?1:0);fd.append('autocrop',$('autocrop').checked?1:0);
+ fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());fd.append('combos',[...document.querySelectorAll('#combos input:checked')].map(i=>i.value).join(','));fd.append('upscale',$('upscale').checked?1:0);fd.append('autocrop',$('autocrop').checked?1:0);
  const rf=$('ref').files[0];if(rf&&!refId)fd.append('reference',rf);fd.append('use_ref',rf&&$('useref').checked?1:0);fd.append('ref_scale',$('rs').value);fd.append('steps',$('steps').value);
  fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);
  await addRegions(fd);$('go').disabled=true;$('out').innerHTML='';$('maps').innerHTML='';
@@ -127,7 +131,7 @@ let curJob=null;const fmt=t=>t>=60?Math.floor(t/60)+'m '+Math.round(t%60)+'s':Ma
 function cancelJob(){if(curJob)fetch(`/api/jobs/${curJob}/cancel`,{method:'POST'});$('pcancel').disabled=true}
 const scoreCol=v=>v>=60?'#4cd964':v>=40?'#e0a458':'#ff5d5d';
 function scoreBox(name,v,tip){if(v==null)return `<div title="${tip}"><small>${name}</small><b style="color:#6b7280">n/a</b><i></i></div>`;return `<div title="${tip}"><small>${name}</small><b style="color:${scoreCol(v)}">${v.toFixed(0)}%</b><i><u style="width:${Math.min(v,100)}%;background:${scoreCol(v)}"></u></i></div>`}
-function cards(opts){return opts.map(o=>`<figure><a href="${o.url}" target=_blank><img src="${o.url}"></a><figcaption><b>${o.label}</b> · seed ${o.seed}
+function cards(opts){return opts.map(o=>`<figure><a href="${o.url}" target=_blank><img src="${o.url}"></a><figcaption><b>${o.label}</b> · seed ${o.seed}${o.swatch&&o.swatch.length?`<div class=cmbrow><span class=sw>${o.swatch.map(h=>`<i style="background:${h}"></i>`).join('')}</span></div>`:''}
  <div class=sc>${scoreBox('Structure',o.structure,'How much of your model\'s edge layout survives. ~100 identical, 55-70 good, under 35 drifted')}${scoreBox('Color',o.color,o.color==null?'Add a reference photo or painted region to get a colour score':'Closeness to your reference photo colours')}</div>
  <button class=sec onclick="refine(${o.seed},'${o.preset}')">Refine this</button> <a class=sec style="color:#e0a458" href="${o.url}" download>Download</a></figcaption></figure>`).join('')}
 async function track(id){curJob=id;$('prog').hidden=false;$('pcancel').disabled=false;let shown=0,t0=Date.now();
@@ -149,7 +153,7 @@ let HIST=[];async function loadHist(){HIST=await (await fetch('/api/history')).j
 function showHist(i){const h=HIST[i];$('prog').hidden=true;$('out').innerHTML=cards(h.options);if(h.source_id)sourceId=h.source_id;$('status').textContent='Showing past render.'}
 function applyHist(i){const s=HIST[i].settings;$('prompt').value=s.prompt;$('neg').value=s.negative;$('per').value=s.per_preset;$('seed').value=s.seed;
  $('engine').value=s.engine;setEng();if(s.steps)$('steps').value=s.steps;if(s.guidance)$('guid').value=s.guidance;$('modes').value=s.modes;$('cs').value=s.control_scale;$('csv').textContent=s.control_scale;
- const ps=s.presets.split(',');document.querySelectorAll('#presets input').forEach(c=>c.checked=ps.includes(c.value));
+ const cs=(s.combos||'').split(',');document.querySelectorAll('#combos input').forEach(c=>c.checked=cs.includes(c.value));const ps=s.presets.split(',');document.querySelectorAll('#presets input').forEach(c=>c.checked=ps.includes(c.value));
  try{const c=JSON.parse(s.custom||'{}');document.querySelectorAll('#extras input').forEach(x=>x.checked=(c.extras||[]).includes(x.value));
   PARTS.forEach(([k])=>{const d=c[k]||{};$('t_'+k).value=d.texture||d.material||'';const cc=$('c_'+k);if(cc){cc.value=d.color||'#d2a679';cc.dataset.on=d.color?1:''}});
   $('r_rail').value=c.railing||'';$('r_ground').value=c.ground||''}catch(e){}
