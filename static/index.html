@@ -40,35 +40,47 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 .ba span{position:absolute;top:8px;background:#000a;color:#fff;font-size:11px;padding:2px 8px;border-radius:99px}
 .fgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}.fgrid figure img{width:100%}
 .star{font-size:15px;padding:3px 8px!important}.star.on{color:#e0a458}#setupbar{display:flex;gap:6px;margin:0 0 12px}#setupbar select{flex:1}#setupbar button{margin:0;width:auto;padding:6px 9px;font-size:12px}
+.adv-off .adv{display:none!important}#steps3{background:#1c1f25;border:1px solid #2b2f38;border-radius:12px;padding:10px 14px;margin-bottom:12px;font-size:13px;color:#9aa0ac;display:flex;gap:18px;flex-wrap:wrap;align-items:center}
+#steps3 b{color:#e0a458}#steps3 button{margin:0 0 0 auto}.dz{outline:2px dashed #e0a458;outline-offset:-6px}
+.segc{display:inline-flex;gap:6px;align-items:center;font-size:12px;color:#9aa0ac;flex-wrap:wrap}.segc input[type=range]{width:80px}.segc input[type=checkbox]{width:auto}
+#o_matgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin:6px 0;max-height:210px;overflow:auto}#o_matgrid figure{border-radius:6px;cursor:pointer;position:relative;border:2px solid transparent}
+#o_matgrid figure.on{border-color:#e0a458}#o_matgrid img{width:100%;aspect-ratio:1;object-fit:cover;display:block}#o_matgrid figcaption{padding:1px 3px;font-size:9px;line-height:1.15}
+.mcat{grid-column:1/-1;font-size:10px;color:#9aa0ac;text-transform:uppercase;margin-top:4px}
 </style></head><body>
 <aside>
 <h1>AI Facade Render Maker <span id="mock" class="badge" hidden>MOCK</span></h1>
-<div id="setupbar"><select id="setups" onchange="loadSetup()"><option value="">Saved setups…</option></select><button class="sec" onclick="saveSetup()">Save</button><button class="sec" onclick="delSetup()">Delete</button></div>
-<label>1 · Input (3D model screenshot)</label><input type="file" id="file" accept="image/*">
+<label style="margin:0 0 8px;text-transform:none;font-size:13px;color:#e8e8ea"><input type="checkbox" id="advtog" style="width:auto" onchange="setAdv(this.checked)"> Show advanced controls</label>
+<div id="setupbar" class="adv"><select id="setups" onchange="loadSetup()"><option value="">Saved setups…</option></select><button class="sec" onclick="saveSetup()">Save</button><button class="sec" onclick="delSetup()">Delete</button></div>
+<label>1 · Input (3D model screenshot)</label><input type="file" id="file" accept="image/*"><div style="font-size:11px;color:#9aa0ac;margin-top:4px">Tip: drop or paste (Ctrl+V) an image anywhere. Using SketchUp? <a href="/api/sketchup_script" download style="color:#e0a458">get the export script</a>.</div>
 <label>2 · Your changes (prompt)</label>
 <textarea id="prompt" placeholder="e.g. beige plaster, wooden soffit ceiling, hanging swing on terrace, name plate 'Moliya Family'"></textarea>
 <label>Colour combinations <span style="text-transform:none;color:#6b7280">(AI proposes one option per combo; your Customize picks below override them)</span></label><div class="chips cmb" id="combos"></div>
 <details open><summary>Customize colours &amp; materials</summary>
 <div id="parts"></div><label>Extras</label><div class="chips" id="extras"></div></details>
-<details><summary>Reference image (copy an exact material)</summary>
+<details class="adv"><summary>Reference image (copy an exact material)</summary>
 <p style="font-size:12px;color:#9aa0ac;margin:8px 0">Upload a close-up photo of the stone, wood, plaster or tile you want. Tight crops of just the material work best.</p>
 <input type="file" id="ref" accept="image/*"><img id="refprev" style="width:100%;margin-top:8px;border-radius:8px" hidden>
 <label>Reference strength <span id="rsv">0.6</span></label><input type="range" id="rs" min="0.1" max="1" step=".05" value=".6" style="width:100%">
 <label><input type=checkbox id="useref" checked style="width:auto"> use reference</label></details>
-<details id="regd"><summary>Regions: separate reference per area</summary>
+<details id="regd" class="adv"><summary>Regions: separate reference per area</summary>
 <p style="font-size:12px;color:#9aa0ac;margin:8px 0">Pick a slot, upload its material photo, then paint the area on the image (right). Up to 3 areas. Overrides the single reference above.</p>
 <div id="slots"></div></details>
 <details id="objd"><summary>Objects: add a swing, seating, plants… (inpainting)</summary>
 <p style="font-size:12px;color:#9aa0ac;margin:8px 0">1) Click <b>Edit objects</b> on a result. 2) Pick the object and style. 3) Paint where it should go (slightly larger than the object). 4) Press Add object. Only the painted area is redrawn.</p>
-<label>Mode</label><select id="o_mode" onchange="omode()"><option value="ai">AI draws the object</option><option value="photo">Use my object photo (reliable)</option><option value="texture">Paste an exact texture / pattern (no AI)</option><option value="text">Add real text, e.g. a name plate (no AI)</option></select>
+<label>Mode</label><select id="o_mode" onchange="omode()"><option value="ai">AI draws the object</option><option value="photo">Use my object photo (reliable)</option><option value="texture">Paste an exact texture / pattern (no AI)</option><option value="text">Add real text, e.g. a name plate (no AI)</option><option value="sky">Swap sky / environment (no AI)</option></select>
 <div id="o_photo" hidden><label>Saved objects</label><select id="o_lib" onchange="$('o_file').value=''"><option value="">- upload a new photo -</option></select>
 <button class="sec" style="margin:4px 0" onclick="delLib()">Delete saved object</button>
 <label>Object photo</label><input type=file id="o_file" accept="image/*"><p style="font-size:11px;color:#9aa0ac;margin:4px 0">PNG with transparent background is best; a photo on a plain background is cut out automatically.</p>
 <label>Save to library as</label><input type=text id="o_save" placeholder="optional, e.g. Cane swing">
 <label>Anchor</label><select id="o_anchor"><option value="bottom">Stands on the floor</option><option value="top">Hangs from above (swing)</option><option value="center">Centre</option></select>
 <label><input type=checkbox id="o_shadow" checked style="width:auto"> Add shadow</label><label><input type=checkbox id="o_harm" checked style="width:auto"> AI-blend lighting (slower)</label></div>
-<div id="o_tex" hidden><label>Texture / pattern image</label><input type=file id="o_texfile" accept="image/*"><p style="font-size:11px;color:#9aa0ac;margin:4px 0">E.g. a crop of the jaali gate panel. It is pasted exactly, with the render's own light and shadow kept on it.</p>
+<div id="o_sky" hidden><p style="font-size:11px;color:#9aa0ac;margin:4px 0">The sky is found automatically (or select it yourself with Select surface). Press Swap sky; no painting needed.</p><label>Sky</label><select id="o_skystyle"></select>
+<label>Or your own sky photo</label><input type=file id="o_skyfile" accept="image/*"><label>Relight building to match <span id="o_rlv">0.6</span></label><input type=range id="o_rl" min="0" max="1" step=".05" value=".6" style="width:100%" oninput="$('o_rlv').textContent=this.value">
+<button class="sec" onclick="detectSky()">Preview sky detection</button></div>
+<div id="o_tex" hidden><label>Material library</label><div id="o_matgrid"></div><div id="o_matnote" style="font-size:11px;color:#9aa0ac"></div>
+<label>Or your texture / pattern image</label><input type=file id="o_texfile" accept="image/*"><p style="font-size:11px;color:#9aa0ac;margin:4px 0">E.g. a crop of the jaali gate panel. It is pasted exactly, with the render's own light and shadow kept on it.</p>
 <label>Fit</label><select id="o_texmode"><option value="fit">Stretch to the painted area</option><option value="tile">Repeat (tile)</option></select>
+<div class="row"><input type=text id="o_matname" placeholder="Save texture as…"><button class="sec" style="margin:0;width:auto" onclick="saveMat()">Save to library</button></div>
 <label>Keep scene shading <span id="o_ksv">0.8</span></label><input type=range id="o_ks" min="0" max="1" step=".05" value=".8" style="width:100%" oninput="$('o_ksv').textContent=this.value"></div>
 <div id="o_txt" hidden><label>Text</label><textarea id="o_text" rows=2 placeholder="Moliya&#10;Family"></textarea>
 <div class="row"><div><label>Font</label><select id="o_font"><option>Serif</option><option>Serif bold</option><option>Italic</option><option>Sans</option><option>Sans bold</option><option>Mono</option></select></div>
@@ -80,28 +92,30 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 </div><div class="row" id="o_airow"><div><label>Variations</label><input type=number id="o_var" value="2" min="1" max="4"></div><div><label>Strength <span id="o_sv">0.99</span></label><input type=range id="o_str" min=".6" max="1" step=".01" value=".99" style="width:100%" oninput="$('o_sv').textContent=this.value"></div></div>
 <button id="o_go" onclick="addObject()">Add object</button></details>
 <label>3 · Options the AI should propose</label><div class="chips" id="presets"></div>
-<div class="row"><div><label>Variations / option</label><input type="number" id="per" value="1" min="1" max="4"></div>
+<div class="row adv"><div><label>Variations / option</label><input type="number" id="per" value="1" min="1" max="4"></div>
 <div><label>Seed (-1 random)</label><input type="number" id="seed" value="-1"></div></div>
 <label><input type=checkbox id="upscale" checked style="width:auto"> Upscale 2× (sharper, slower)</label>
 <label><input type=checkbox id="autocrop" checked style="width:auto"> Auto-crop to building (portrait)</label>
-<label>Engine</label><select id="engine"></select>
+<label title="Renders several candidates per image, scores them against your model and reference, keeps the best">Auto-tune</label><select id="tune"><option value="1">Off (one try per image)</option><option value="3">Try 3, keep the best</option><option value="5">Try 5, keep the best</option></select>
+<div class="adv"><label>Engine</label><select id="engine"></select>
 <label>Control type</label><select id="modes"><option value="canny">Canny edges (sharp geometry)</option><option value="depth">Depth (softer, more freedom)</option><option value="canny,depth">Canny + Depth (best fidelity)</option></select>
 <div class="row"><div><label>Steps</label><input type="number" id="steps" value="28"></div><div><label>Guidance</label><input type="number" id="guid" value="7.5" step=".5"></div></div>
 <label>Structure strength <span id="csv">1.0</span></label><input type="range" id="cs" min="0.3" max="1.5" step=".05" value="1" style="width:100%">
-<label>Negative prompt</label><textarea id="neg"></textarea>
-<button id="go">Generate options</button>
+<label>Negative prompt</label><textarea id="neg"></textarea></div>
+<button id="go">Generate options</button><button id="draft" class="sec" style="width:100%;margin-top:8px" title="Fast preview: no upscale, fewer steps, one option" onclick="run(undefined,undefined,undefined,true)">Quick draft (fast preview)</button>
 </aside>
-<main><div id="status">Upload a screenshot and press Generate.</div>
+<main><div id="steps3"><span><b>1</b> Upload your 3D screenshot</span><span><b>2</b> Pick colours / looks, press Generate</span><span><b>3</b> Pick a result, then swap sky, apply materials or add objects</span><button class="sec" onclick="this.parentNode.remove();localStorage.setItem('hide3',1)">Got it</button></div>
+<div id="status">Upload a screenshot and press Generate.</div>
 <div id="favbar" style="margin:0 0 10px" hidden><button class="sec" onclick="compareFavs()">★ Compare favourites (<span id="favn">0</span>)</button></div>
 <div id="prog" hidden><div class="meta"><span id="pstage"><b>Waiting…</b></span><span id="ppct"></span></div>
 <div class="bar"><i id="pbar"></i></div><div class="meta"><span id="peta"></span><span id="pcount"></span><button class="sec" id="pcancel" onclick="cancelJob()">Cancel</button></div></div>
 <div id="objed" hidden><div class="tools"><b style="font-size:13px">Objects editor</b>
-<button class="sec on" id="ob" onclick="otool='brush';otl()">Brush</button><button class="sec" id="orc" onclick="otool='rect';otl()">Rectangle</button><button class="sec" id="oe" onclick="otool='erase';otl()">Erase</button>
+<button class="sec on" id="ob" onclick="otool='brush';otl()">Brush</button><button class="sec" id="orc" onclick="otool='rect';otl()">Rectangle</button><button class="sec" id="oe" onclick="otool='erase';otl()">Erase</button><button class="sec" id="osel" onclick="otool='sel';otl()" title="Click a wall, gate or glass to select the whole surface">Select surface</button><button class="sec" id="ouns" onclick="otool='unsel';otl()" title="Click to remove a surface from the selection">Deselect surface</button><span class="segc" id="osegc"></span>
 <span style="font-size:12px;color:#9aa0ac">Size</span><input type="range" id="obs" min="5" max="120" value="40" style="width:110px">
 <button class="sec" onclick="oclear()">Clear</button><button class="sec" onclick="$('objed').hidden=true">Close</button></div>
 <canvas id="oc" style="width:100%;display:block;border-radius:10px;cursor:crosshair;touch-action:none;background:#000;max-width:760px"></canvas></div>
 <div id="ed" hidden><div class="tools">
-<button class="sec on" id="tb" onclick="tool='brush';tl()">Brush</button><button class="sec" id="tr" onclick="tool='rect';tl()">Rectangle</button><button class="sec" id="te" onclick="tool='erase';tl()">Erase</button>
+<button class="sec on" id="tb" onclick="tool='brush';tl()">Brush</button><button class="sec" id="tr" onclick="tool='rect';tl()">Rectangle</button><button class="sec" id="te" onclick="tool='erase';tl()">Erase</button><button class="sec" id="rsel" onclick="tool='sel';tl()" title="Click a wall, gate or glass to select the whole surface">Select surface</button><button class="sec" id="runs" onclick="tool='unsel';tl()" title="Click to remove a surface from the selection">Deselect surface</button><span class="segc" id="rsegc"></span>
 <span style="font-size:12px;color:#9aa0ac">Size</span><input type="range" id="bs" min="5" max="120" value="40" style="width:110px">
 <button class="sec" onclick="clearSlot()">Clear area</button></div><canvas id="cv"></canvas>
 <div style="font-size:12px;color:#9aa0ac;margin-top:4px">Painting for: <b id="curslot"></b></div></div>
@@ -134,7 +148,7 @@ const COLS=['#ff5d5d','#4cd964','#4aa3ff'],NAMES=['Area 1','Area 2','Area 3'];le
 const paint=[0,1,2].map(()=>document.createElement('canvas'));
 $('slots').innerHTML=[0,1,2].map(i=>`<div class="slot" id="s${i}" style="--c:${COLS[i]}" onclick="selSlot(${i})"><span><span class=dot></span> <b>${NAMES[i]}</b></span>
  <input type=file accept="image/*" id="rf${i}"><span></span><span style="font-size:12px">strength <b id=sv${i}>0.7</b><input type=range id=sc${i} min=.1 max=1 step=.05 value=.7 style="width:100%" oninput="$('sv${i}').textContent=this.value"></span></div>`).join('');
-function tl(){['b','r','e'].forEach(k=>$('t'+k).classList.remove('on'));$({brush:'tb',rect:'tr',erase:'te'}[tool]).classList.add('on')}
+function tl(){['tb','tr','te','rsel','runs'].forEach(k=>$(k).classList.remove('on'));$({brush:'tb',rect:'tr',erase:'te',sel:'rsel',unsel:'runs'}[tool]).classList.add('on')}
 function selSlot(i){act=i;[0,1,2].forEach(j=>$('s'+j).classList.toggle('act',j==i));$('curslot').textContent=NAMES[i];$('curslot').style.color=COLS[i];redraw()}
 function clearSlot(){const p=paint[act];p.getContext('2d').clearRect(0,0,p.width,p.height);redraw()}
 function redraw(){const cv=$('cv'),c=cv.getContext('2d');if(!bgImg)return;c.clearRect(0,0,cv.width,cv.height);c.drawImage(bgImg,0,0,cv.width,cv.height);
@@ -144,16 +158,16 @@ let drawing=false,start=null,snap=null;
 function pos(e){const r=$('cv').getBoundingClientRect();return[(e.clientX-r.left)*$('cv').width/r.width,(e.clientY-r.top)*$('cv').height/r.height]}
 function stroke(a,b){const x=paint[act].getContext('2d');const sz=$('bs').value*$('cv').width/1000;x.lineCap=x.lineJoin='round';x.lineWidth=sz;
  x.globalCompositeOperation=tool=='erase'?'destination-out':'source-over';x.strokeStyle='#fff';x.beginPath();x.moveTo(a[0],a[1]);x.lineTo(b[0],b[1]);x.stroke()}
-$('cv').onpointerdown=e=>{e.target.setPointerCapture(e.pointerId);drawing=true;start=pos(e);if(tool=='rect'){snap=document.createElement('canvas');snap.width=paint[act].width;snap.height=paint[act].height;snap.getContext('2d').drawImage(paint[act],0,0)}else{stroke(start,start);redraw()}};
+$('cv').onpointerdown=e=>{if(tool=='sel'||tool=='unsel'){const f=$('file').files[0];if(f)segClick('r',pos(e),$('cv'),paint[act],redraw,tool=='unsel',null,f);return}e.target.setPointerCapture(e.pointerId);drawing=true;start=pos(e);if(tool=='rect'){snap=document.createElement('canvas');snap.width=paint[act].width;snap.height=paint[act].height;snap.getContext('2d').drawImage(paint[act],0,0)}else{stroke(start,start);redraw()}};
 $('cv').onpointermove=e=>{if(!drawing)return;const p=pos(e);if(tool=='rect'){const x=paint[act].getContext('2d');x.globalCompositeOperation='source-over';x.clearRect(0,0,x.canvas.width,x.canvas.height);x.drawImage(snap,0,0);x.fillStyle='#fff';x.fillRect(start[0],start[1],p[0]-start[0],p[1]-start[1])}else{stroke(start,p);start=p}redraw()};
 $('cv').onpointerup=()=>{drawing=false};
 function maskBlob(i){return new Promise(res=>{const p=paint[i],t=document.createElement('canvas');t.width=p.width;t.height=p.height;const x=t.getContext('2d');x.fillStyle='#000';x.fillRect(0,0,t.width,t.height);x.drawImage(p,0,0);t.toBlob(res,'image/png')})}
 async function addRegions(fd){for(let i=0;i<3;i++){const f=$('rf'+i).files[0];if(!f||!bgImg)continue;fd.append('ref_'+(i+1),f);fd.append('mask_'+(i+1),await maskBlob(i),'mask.png');fd.append('scale_'+(i+1),$('sc'+i).value)}}
 
 let ocv,octx,opaint,oimg=null,osrc='',otool='brush',odrawing=false,ostart=null,osnap=null;
-function otl(){['ob','orc','oe'].forEach(k=>$(k).classList.remove('on'));$({brush:'ob',rect:'orc',erase:'oe'}[otool]).classList.add('on')}
-function omode(){const m=$('o_mode').value;$('o_photo').hidden=m!=='photo';$('o_tex').hidden=m!=='texture';$('o_txt').hidden=m!=='text';$('o_aiopts').hidden=m!=='ai';$('o_airow').hidden=m!=='ai';
- $('o_go').textContent={ai:'Add object',photo:'Place my object',texture:'Apply texture',text:'Add text'}[m];if(m==='photo')loadLib()}
+function otl(){['ob','orc','oe','osel','ouns'].forEach(k=>$(k).classList.remove('on'));$({brush:'ob',rect:'orc',erase:'oe',sel:'osel',unsel:'ouns'}[otool]).classList.add('on')}
+function omode(){const m=$('o_mode').value;$('o_photo').hidden=m!=='photo';$('o_tex').hidden=m!=='texture';$('o_txt').hidden=m!=='text';$('o_sky').hidden=m!=='sky';$('o_aiopts').hidden=m!=='ai';$('o_airow').hidden=m!=='ai';
+ $('o_go').textContent={ai:'Add object',photo:'Place my object',texture:'Apply texture',text:'Add text',sky:'Swap sky'}[m];if(m==='photo')loadLib();if(m==='texture'&&!$('o_matgrid').children.length)loadMats()}
 async function loadLib(){const l=await (await fetch('/api/library')).json();const cur=$('o_lib').value;$('o_lib').innerHTML='<option value="">- upload a new photo -</option>'+l.map(x=>`<option value="${x.id}">${x.name}</option>`).join('');$('o_lib').value=cur}
 async function delLib(){const id=$('o_lib').value;if(!id)return;await fetch('/api/library/'+id,{method:'DELETE'});loadLib()}
 function fillObj(c){$('o_obj').innerHTML=Object.entries(c.objects).map(([k,v])=>`<option value=${k}>${v.label}</option>`).join('');window.OBJS=c.objects;
@@ -161,25 +175,26 @@ function fillObj(c){$('o_obj').innerHTML=Object.entries(c.objects).map(([k,v])=>
 function setStyles(){$('o_style').innerHTML=OBJS[$('o_obj').value].styles.map(x=>`<option>${x}</option>`).join('')}
 function editObj(url){osrc=url;const im=new Image();im.crossOrigin='anonymous';im.onload=()=>{oimg=im;ocv=$('oc');ocv.width=im.naturalWidth;ocv.height=im.naturalHeight;
  opaint=document.createElement('canvas');opaint.width=ocv.width;opaint.height=ocv.height;$('objed').hidden=false;$('objd').open=true;oredraw();
- window.scrollTo({top:0});$('status').textContent='Paint where the object should go, then press Add object.'};im.src=url}
+ window.scrollTo({top:0});$('status').textContent='Paint (or click-select a surface) where the edit should go, then press the button in the Objects panel. For a sky swap no painting is needed.'};im.src=url}
 function oredraw(){const c=ocv.getContext('2d');c.clearRect(0,0,ocv.width,ocv.height);c.drawImage(oimg,0,0);
  const t=document.createElement('canvas');t.width=ocv.width;t.height=ocv.height;const x=t.getContext('2d');x.drawImage(opaint,0,0);x.globalCompositeOperation='source-in';x.fillStyle='#ff5d5d';x.fillRect(0,0,t.width,t.height);c.globalAlpha=.55;c.drawImage(t,0,0);c.globalAlpha=1}
 function oclear(){opaint.getContext('2d').clearRect(0,0,opaint.width,opaint.height);oredraw()}
 function opos(e){const r=ocv.getBoundingClientRect();return[(e.clientX-r.left)*ocv.width/r.width,(e.clientY-r.top)*ocv.height/r.height]}
 function ostroke(a,b){const x=opaint.getContext('2d');x.lineCap=x.lineJoin='round';x.lineWidth=$('obs').value*ocv.width/1000;x.globalCompositeOperation=otool=='erase'?'destination-out':'source-over';x.strokeStyle='#fff';x.beginPath();x.moveTo(a[0],a[1]);x.lineTo(b[0],b[1]);x.stroke()}
 const OC=$('oc');
-OC.onpointerdown=e=>{OC.setPointerCapture(e.pointerId);odrawing=true;ostart=opos(e);if(otool=='rect'){osnap=document.createElement('canvas');osnap.width=opaint.width;osnap.height=opaint.height;osnap.getContext('2d').drawImage(opaint,0,0)}else{ostroke(ostart,ostart);oredraw()}};
+OC.onpointerdown=e=>{if(otool=='sel'||otool=='unsel'){segClick('o',opos(e),ocv,opaint,oredraw,otool=='unsel',osrc,null);return}OC.setPointerCapture(e.pointerId);odrawing=true;ostart=opos(e);if(otool=='rect'){osnap=document.createElement('canvas');osnap.width=opaint.width;osnap.height=opaint.height;osnap.getContext('2d').drawImage(opaint,0,0)}else{ostroke(ostart,ostart);oredraw()}};
 OC.onpointermove=e=>{if(!odrawing)return;const p=opos(e);if(otool=='rect'){const x=opaint.getContext('2d');x.globalCompositeOperation='source-over';x.clearRect(0,0,opaint.width,opaint.height);x.drawImage(osnap,0,0);x.fillStyle='#fff';x.fillRect(ostart[0],ostart[1],p[0]-ostart[0],p[1]-ostart[1])}else{ostroke(ostart,p);ostart=p}oredraw()};
 OC.onpointerup=()=>{odrawing=false};
 async function addObject(){if(!oimg)return alert('Click "Edit objects" on a result first.');
  const t=document.createElement('canvas');t.width=opaint.width;t.height=opaint.height;const x=t.getContext('2d');x.fillStyle='#000';x.fillRect(0,0,t.width,t.height);x.drawImage(opaint,0,0);
- const blob=await new Promise(r=>t.toBlob(r,'image/png'));const fd=new FormData();
- const mode=$('o_mode').value;fd.append('source',osrc);fd.append('mask',blob,'mask.png');fd.append('engine',$('engine').value);fd.append('upscale',$('upscale').checked?1:0);
+ const blob=await new Promise(r=>t.toBlob(r,'image/png'));const fd=new FormData();const isSky=$('o_mode').value==='sky';
+ const mode=$('o_mode').value;fd.append('source',osrc);if(!isSky||hasPaint())fd.append('mask',blob,'mask.png');fd.append('engine',$('engine').value);fd.append('upscale',$('upscale').checked?1:0);
  let url='/api/inpaint';
  if(mode==='photo'){url='/api/place_object';const f=$('o_file').files[0],lib=$('o_lib').value;if(!f&&!lib){alert('Choose your object photo or a saved object first.');return}
   if(lib)fd.append('library_id',lib);else{fd.append('photo',f);fd.append('save_as',$('o_save').value)}
   fd.append('anchor',$('o_anchor').value);fd.append('shadow',$('o_shadow').checked?1:0);fd.append('harmonize',$('o_harm').checked?1:0)}
- else if(mode==='texture'){url='/api/apply_texture';const f=$('o_texfile').files[0];if(!f){alert('Choose a texture image first.');return}fd.append('texture',f);fd.append('mode',$('o_texmode').value);fd.append('keep_shading',$('o_ks').value)}
+ else if(mode==='sky'){url='/api/sky_swap';const sf=$('o_skyfile').files[0];fd.append('style',$('o_skystyle').value);if(sf)fd.append('sky_photo',sf);fd.append('relight',$('o_rl').value)}
+ else if(mode==='texture'){url='/api/apply_texture';const f=$('o_texfile').files[0];if(curMat)fd.append('material_id',curMat);else{if(!f){alert('Pick a library material or choose a texture image first.');return}fd.append('texture',f)}fd.append('mode',$('o_texmode').value);fd.append('keep_shading',$('o_ks').value)}
  else if(mode==='text'){url='/api/add_text';if(!$('o_text').value.trim()){alert('Type the text first.');return}fd.append('text',$('o_text').value);fd.append('font',$('o_font').value);fd.append('style',$('o_tstyle').value);fd.append('color',$('o_tcol').value)}
  else{fd.append('obj',$('o_obj').value);fd.append('style',$('o_style').value);fd.append('color',$('o_usecol').checked?$('o_col').value:'');fd.append('extra',$('o_extra').value);fd.append('variations',$('o_var').value);fd.append('strength',$('o_str').value)}
  $('o_go').disabled=true;$('out2').innerHTML='';$('out2h').hidden=false;
@@ -197,7 +212,7 @@ function compareFavs(){const f=Object.values(FAVS);openModal(`<div class=top><b>
  ${o.kind==='inpaint'?'':`<div class=sc>${scoreBox('Structure',o.structure,'')}${scoreBox('Color',o.color,'')}</div>`}<button class=sec onclick="toggleFav('${o.url}');compareFavs()">Remove</button></figcaption></figure>`).join('')+'</div>')}
 function beforeAfter(u){const o=REG[u];openModal(`<div class=top><b>Before / after</b><button class=sec onclick="closeModal()">Close</button></div><div class=ba><img src="${u}"><img class=b id=baTop src="${o.inp}"><span style="left:8px">Your model</span><span style="right:8px">Render</span><input type=range id=baR min=0 max=100 value=50 oninput="$('baTop').style.clipPath='inset(0 '+(100-this.value)+'% 0 0)'"></div>`)}
 function snapshot(){return{prompt:$('prompt').value,negative:$('neg').value,presets:[...document.querySelectorAll('#presets input:checked')].map(i=>i.value).join(','),combos:[...document.querySelectorAll('#combos input:checked')].map(i=>i.value).join(','),
- per_preset:$('per').value,seed:$('seed').value,engine:$('engine').value,modes:$('modes').value,steps:$('steps').value,guidance:$('guid').value,control_scale:$('cs').value,custom:customJSON()}}
+ per_preset:$('per').value,seed:$('seed').value,engine:$('engine').value,modes:$('modes').value,steps:$('steps').value,guidance:$('guid').value,control_scale:$('cs').value,tune:$('tune').value,custom:customJSON()}}
 function setupList(){const S=JSON.parse(localStorage.getItem('setups')||'{}');$('setups').innerHTML='<option value="">Saved setups…</option>'+Object.keys(S).map(k=>`<option>${k}</option>`).join('')}
 function saveSetup(){const n=prompt('Name this setup (palette, styles, materials, settings):');if(!n)return;const S=JSON.parse(localStorage.getItem('setups')||'{}');S[n]=snapshot();localStorage.setItem('setups',JSON.stringify(S));setupList();$('setups').value=n}
 function loadSetup(){const n=$('setups').value;if(!n)return;applySettings(JSON.parse(localStorage.getItem('setups'))[n]);$('status').textContent=`Setup "${n}" loaded.`}
@@ -205,14 +220,14 @@ function delSetup(){const n=$('setups').value;if(!n)return;const S=JSON.parse(lo
 setupList();favBar();
 $('cs').oninput=e=>$('csv').textContent=e.target.value;
 $('file').onchange=()=>{if($('file').files[0])loadBg($('file').files[0]);sourceId="";const f=$('file').files[0];if(f)$('input').innerHTML=`<figure class=in><img src="${URL.createObjectURL(f)}"><figcaption><b>Input</b></figcaption></figure>`};
-async function run(seedOverride,promptOverride,presetsOverride){
+async function run(seedOverride,promptOverride,presetsOverride,draft){
  const fd=new FormData();const f=$('file').files[0];
  if(f&&!sourceId)fd.append('image',f);else if(sourceId)fd.append('source_id',sourceId);else return alert('Choose an input image first');
  fd.append('prompt',promptOverride??$('prompt').value);fd.append('negative',$('neg').value);
  fd.append('presets',presetsOverride??[...document.querySelectorAll('#presets input:checked')].map(i=>i.value).join(','));
- fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());fd.append('combos',[...document.querySelectorAll('#combos input:checked')].map(i=>i.value).join(','));fd.append('upscale',$('upscale').checked?1:0);fd.append('autocrop',$('autocrop').checked?1:0);
- const rf=$('ref').files[0];if(rf&&!refId)fd.append('reference',rf);fd.append('use_ref',rf&&$('useref').checked?1:0);fd.append('ref_scale',$('rs').value);fd.append('steps',$('steps').value);
- fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);
+ fd.append('per_preset',draft?1:$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());fd.append('combos',[...document.querySelectorAll('#combos input:checked')].map(i=>i.value).join(','));fd.append('upscale',!draft&&$('upscale').checked?1:0);fd.append('autocrop',$('autocrop').checked?1:0);
+ const rf=$('ref').files[0];if(rf&&!refId)fd.append('reference',rf);fd.append('use_ref',rf&&$('useref').checked?1:0);fd.append('ref_scale',$('rs').value);fd.append('steps',draft?Math.max(12,Math.round($('steps').value/2)):$('steps').value);
+ fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);fd.append('tune',draft?1:$('tune').value);
  await addRegions(fd);$('go').disabled=true;$('out').innerHTML='';$('maps').innerHTML='';
  try{const r=await fetch('/api/generate',{method:'POST',body:fd});if(!r.ok)throw new Error(await r.text());
   const d=await r.json();sourceId=d.source_id;if($('ref').files[0])refId=true;await track(d.job_id)}
@@ -221,7 +236,7 @@ let curJob=null;const fmt=t=>t>=60?Math.floor(t/60)+'m '+Math.round(t%60)+'s':Ma
 function cancelJob(){if(curJob)fetch(`/api/jobs/${curJob}/cancel`,{method:'POST'});$('pcancel').disabled=true}
 const scoreCol=v=>v>=60?'#4cd964':v>=40?'#e0a458':'#ff5d5d';
 function scoreBox(name,v,tip){if(v==null)return `<div title="${tip}"><small>${name}</small><b style="color:#6b7280">n/a</b><i></i></div>`;return `<div title="${tip}"><small>${name}</small><b style="color:${scoreCol(v)}">${v.toFixed(0)}%</b><i><u style="width:${Math.min(v,100)}%;background:${scoreCol(v)}"></u></i></div>`}
-function cards(opts){opts.forEach(o=>{REG[o.url]=o});return opts.map(o=>`<figure><a href="${o.url}" target=_blank><img src="${o.url}"></a><figcaption><b>${o.label}</b> · seed ${o.seed}${o.swatch&&o.swatch.length?`<div class=cmbrow><span class=sw>${o.swatch.map(h=>`<i style="background:${h}"></i>`).join('')}</span></div>`:''}
+function cards(opts){opts.forEach(o=>{REG[o.url]=o});return opts.map(o=>`<figure><a href="${o.url}" target=_blank><img src="${o.url}"></a><figcaption><b>${o.label}</b> · seed ${o.seed}${o.tuned?`<div class=cmbrow title="The app rendered several candidates and kept this one">Auto-tuned: best of ${o.tuned.tried} · structure ${o.tuned.control_scale} · reference ${o.tuned.ref_scale}</div>`:''}${o.swatch&&o.swatch.length?`<div class=cmbrow><span class=sw>${o.swatch.map(h=>`<i style="background:${h}"></i>`).join('')}</span></div>`:''}
  ${o.kind==='inpaint'?'':`<div class=sc>${scoreBox('Structure',o.structure,'How much of your model\'s edge layout survives. ~100 identical, 55-70 good, under 35 drifted')}${scoreBox('Color',o.color,o.color==null?'Add a reference photo or painted region to get a colour score':'Closeness to your reference photo colours')}</div>`}
  <button class="sec star${FAVS[o.url]?' on':''}" data-u="${o.url}" onclick="toggleFav('${o.url}')" title="Favourite (compare later)">${FAVS[o.url]?'★':'☆'}</button>${o.inp?` <button class=sec onclick="beforeAfter('${o.url}')">Before/after</button>`:''} <button class=sec onclick="refine(${o.seed},'${o.preset}')">Refine this</button> <button class=sec onclick="editObj('${o.url}')">Edit objects</button> <a class=sec style="color:#e0a458" href="${o.url}" download>Download</a>${o.jid?` <a class=sec style="color:#9aa0ac" href="/api/export/${o.jid}/${o.idx}" title="Colours, materials and lighting as a brief for V-Ray / Lumion / D5">Spec</a>`:''}</figcaption></figure>`).join('')}
 async function track(id,tgt='out'){curJob=id;$('prog').hidden=false;$('pcancel').disabled=false;let shown=0,t0=Date.now();
@@ -244,7 +259,7 @@ let HIST=[];async function loadHist(){HIST=await (await fetch('/api/history')).j
 function showHist(i){const h=HIST[i];h.options.forEach((o,k)=>{o.jid=h.id;o.idx=k;o.inp=h.input_url||(h.settings&&h.settings.source?'/outputs/'+h.settings.source:'')});$('prog').hidden=true;$('out').innerHTML=cards(h.options);if(h.source_id)sourceId=h.source_id;$('status').textContent='Showing past render.'}
 function applyHist(i){const s=HIST[i].settings;if(s.kind){$('status').textContent='Object edits have no form settings to restore; use Edit objects on the image instead.';return}applySettings(s)}
 function applySettings(s){$('prompt').value=s.prompt;$('neg').value=s.negative;$('per').value=s.per_preset;$('seed').value=s.seed;
- $('engine').value=s.engine;setEng();if(s.steps)$('steps').value=s.steps;if(s.guidance)$('guid').value=s.guidance;$('modes').value=s.modes;$('cs').value=s.control_scale;$('csv').textContent=s.control_scale;
+ $('engine').value=s.engine;setEng();if(s.steps)$('steps').value=s.steps;if(s.guidance)$('guid').value=s.guidance;$('modes').value=s.modes;$('cs').value=s.control_scale;$('csv').textContent=s.control_scale;$('tune').value=s.tune||1;
  const cs=(s.combos||'').split(',');document.querySelectorAll('#combos input').forEach(c=>c.checked=cs.includes(c.value));const ps=s.presets.split(',');document.querySelectorAll('#presets input').forEach(c=>c.checked=ps.includes(c.value));
  try{const c=JSON.parse(s.custom||'{}');document.querySelectorAll('#extras input').forEach(x=>x.checked=(c.extras||[]).includes(x.value));
   PARTS.forEach(([k])=>{const d=c[k]||{};$('t_'+k).value=d.texture||d.material||'';const cc=$('c_'+k);if(cc){cc.value=d.color||'#d2a679';cc.dataset.on=d.color?1:''}});
@@ -255,5 +270,42 @@ function refine(seed,preset){$('seed').value=seed;$('per').value=1;window.scroll
  $('status').textContent=`Seed ${seed} locked. Edit the prompt on the left and press Generate to re-render the same composition with changes.`;
  document.querySelectorAll('#presets input').forEach(i=>i.checked=i.value===preset)}
 $('go').onclick=()=>run();
+
+// ---------- click-to-select surfaces ----------
+['r','o'].forEach(p=>{$(p+'segc').innerHTML=`tolerance <input type=range id=${p}tol min=4 max=40 value=14 title="Higher = also grabs slightly different shades"><span title="Merge across thin outlines / window bars (px). 0 = stop at every outline">merge <input type=range id=${p}br min=0 max=12 value=5></span><label style="margin:0;text-transform:none;font-size:12px;color:#9aa0ac"><input type=checkbox id=${p}all> all similar areas</label>`});
+async function segClick(p,pt,cv,layer,redrawFn,remove,source,file){
+ const fd=new FormData();fd.append('x',pt[0]/cv.width);fd.append('y',pt[1]/cv.height);fd.append('tol',$(p+'tol').value);fd.append('bridge',$(p+'br').value);fd.append('contiguous',$(p+'all').checked?0:1);
+ if(source)fd.append('source',source);else fd.append('image',file);
+ $('status').textContent='Selecting surface…';
+ try{const r=await fetch('/api/segment',{method:'POST',body:fd});if(!r.ok)throw new Error((await r.json()).detail||r.statusText);
+  const pct=r.headers.get('X-Selected-Pct');const bm=await createImageBitmap(await r.blob());const x=layer.getContext('2d');
+  x.globalCompositeOperation=remove?'destination-out':'source-over';x.drawImage(bm,0,0,layer.width,layer.height);x.globalCompositeOperation='source-over';redrawFn();
+  $('status').textContent=(remove?'Removed ':'Selected ')+pct+'% of the image. Click more surfaces to add, or raise tolerance if it stopped too early.'}
+ catch(e){$('status').textContent='Select failed: '+e.message}}
+
+// ---------- sky / materials ----------
+fetch('/api/skies').then(r=>r.json()).then(l=>{$('o_skystyle').innerHTML=l.map(x=>`<option value=${x.id}>${x.label}</option>`).join('')});
+async function loadMats(){const l=await (await fetch('/api/materials')).json();let cat='',h='';
+ l.forEach(m=>{if(m.category!==cat){cat=m.category;h+=`<div class=mcat>${cat}</div>`}h+=`<figure data-id="${m.id}" onclick="pickMat('${m.id}')" title="${m.label}"><img loading=lazy src="/api/materials/${m.id}.png"><figcaption>${m.label}</figcaption></figure>`});
+ $('o_matgrid').innerHTML=h;markMat()}
+let curMat='';function pickMat(id){curMat=curMat===id?'':id;if(curMat)$('o_texmode').value='tile';markMat()}
+function markMat(){document.querySelectorAll('#o_matgrid figure').forEach(f=>f.classList.toggle('on',f.dataset.id===curMat));$('o_matnote').textContent=curMat?'Using library material. Clear it (click again) to use your own texture file.':'No library material picked: choose one above, or upload your own texture file.'}
+async function saveMat(){const f=$('o_texfile').files[0],n=$('o_matname').value.trim();if(!f||!n)return alert('Choose a texture image and type a name first.');
+ const fd=new FormData();fd.append('name',n);fd.append('photo',f);await fetch('/api/materials',{method:'POST',body:fd});$('o_matname').value='';loadMats()}
+async function detectSky(){if(!osrc)return alert('Click "Edit objects" on a result first.');const fd=new FormData();fd.append('source',osrc);
+ const r=await fetch('/api/sky_mask',{method:'POST',body:fd});if(!r.ok)return alert('Could not detect a sky.');const pct=r.headers.get('X-Selected-Pct');
+ const bm=await createImageBitmap(await r.blob());const x=opaint.getContext('2d');x.clearRect(0,0,opaint.width,opaint.height);x.drawImage(bm,0,0,opaint.width,opaint.height);oredraw();
+ $('status').textContent='Sky detected ('+pct+'% of the image, shown in red). Fix it with Select surface / Erase if needed, then press Swap sky.'}
+function hasPaint(){const t=document.createElement('canvas');t.width=t.height=128;const x=t.getContext('2d');x.drawImage(opaint,0,0,128,128);const d=x.getImageData(0,0,128,128).data;for(let i=3;i<d.length;i+=4)if(d[i]>0)return true;return false}
+
+// ---------- ease of use ----------
+function setAdv(on){document.body.classList.toggle('adv-off',!on);localStorage.setItem('adv',on?1:0);$('advtog').checked=on}
+setAdv(localStorage.getItem('adv')==='1');if(localStorage.getItem('hide3')&&$('steps3'))$('steps3').remove();
+function takeFile(f){if(!f||!f.type.startsWith('image/'))return;const dt=new DataTransfer();dt.items.add(f);$('file').files=dt.files;$('file').onchange()}
+document.addEventListener('dragover',e=>{e.preventDefault();document.body.classList.add('dz')});
+document.addEventListener('dragleave',e=>{if(!e.relatedTarget)document.body.classList.remove('dz')});
+document.addEventListener('drop',e=>{e.preventDefault();document.body.classList.remove('dz');takeFile(e.dataTransfer.files[0])});
+document.addEventListener('paste',e=>{const it=[...(e.clipboardData?.items||[])].find(i=>i.type.startsWith('image/'));if(it)takeFile(it.getAsFile())});
+document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&!$('go').disabled)run()});
 </script><div id="modal" onclick="if(event.target.id==='modal')closeModal()"><div id="mbox"></div></div>
 </body></html>
