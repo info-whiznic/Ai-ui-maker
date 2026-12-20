@@ -344,3 +344,76 @@ def test_auto_tune_tries_more_and_keeps_best(client):
 
 def test_sketchup_script_download(client):
     r = client.get("/api/sketchup_script"); assert r.status_code == 200 and "AI Facade Export" in r.text
+
+
+# ---------- perspective, glass, ID pass, surfaces, PDF, spec targets ----------
+def test_perspective_texture_fills_quad_not_outside():
+    from app import warp, materials
+    im = Image.new("RGB", (300, 300), (120, 120, 120))
+    quad = [(60, 80), (240, 40), (240, 260), (60, 220)]                    # trapezoid, like a wall seen at an angle
+    m = Image.new("L", im.size, 0); ImageDraw.Draw(m).polygon(quad, fill=255)
+    out = warp.apply_texture_persp(im, m, materials.make_material("brick_red", 256), warp.auto_quad(m), 4, 0.0)
+    a = np.array(out).astype(int)
+    assert a[150, 150, 0] > a[150, 150, 2] + 25                              # brick red inside
+    assert tuple(a[10, 10]) == (120, 120, 120) and tuple(a[290, 290]) == (120, 120, 120)
+    q = warp.auto_quad(m); assert q.shape == (4, 2) and abs(q[:, 0].min() - 60) < 6
+    out2 = warp.apply_texture_persp(im, m, materials.make_material("wood_oak", 256), [(0.2, 0.27), (0.8, 0.13), (0.8, 0.87), (0.2, 0.73)] and [(60, 80), (240, 40), (240, 260), (60, 220)], 3, 0.0)
+    assert out2.size == im.size
+
+
+def test_glass_effect_reflects_and_glows_only_in_mask():
+    from app import glass
+    im = Image.new("RGB", (200, 200), (90, 90, 95)); m = Image.new("L", im.size, 0); ImageDraw.Draw(m).rectangle((40, 40, 120, 150), fill=255)
+    r = np.array(glass.glass_effect(im, m, "day", 0.8, 0.0)).astype(int)
+    assert r[90, 80, 2] > r[90, 80, 0] + 20 and tuple(r[180, 180]) == (90, 90, 95)      # bluish sky in the pane only
+    g = np.array(glass.glass_effect(im, m, "night", 0.0, 1.0)).astype(int)
+    assert g[90, 80, 0] > g[90, 80, 2] + 40                                             # warm light inside
+
+
+def test_select_by_id_ignores_shading_and_background():
+    from app import segment
+    idi = Image.new("RGB", (200, 100), (0, 0, 0)); d = ImageDraw.Draw(idi)
+    d.rectangle((10, 10, 80, 90), fill=(255, 0, 0)); d.rectangle((100, 10, 190, 90), fill=(0, 255, 0))
+    d.rectangle((50, 10, 80, 90), fill=(200, 0, 0))                                     # same material, darker facet (shading)
+    m, f = segment.select_by_id(idi, 0.1, 0.5)
+    a = np.array(m) > 0
+    assert a[50, 20] and a[50, 70] and not a[50, 150] and not a[5, 5]
+    assert segment.select_by_id(idi, 0.01, 0.01)[1] == 0.0                              # background click selects nothing
+
+
+def test_segment_endpoint_idpass_legend_and_sam_fallback(client):
+    idi = Image.new("RGB", (200, 100), (0, 0, 0)); ImageDraw.Draw(idi).rectangle((10, 10, 90, 90), fill=(255, 0, 0))
+    import json
+    lg = json.dumps({"#ff0000": "Plaster"}).encode()
+    r = client.post("/api/segment", data={"x": 0.25, "y": 0.5},
+                    files={"idpass": ("i.png", _png(idi), "image/png"), "legend": ("l.json", io.BytesIO(lg), "application/json")})
+    assert r.status_code == 200 and r.headers.get("X-Material") == "Plaster" and float(r.headers["X-Selected-Pct"]) > 30
+    r = client.post("/api/segment", data={"x": 0.5, "y": 0.5, "engine": "sam"}, files={"image": ("m.png", _png(_surf_img()), "image/png")})
+    assert r.status_code == 200                                                          # mock mode uses the colour engine
+
+
+def test_glass_perspective_surfaces_sheet_and_spec_target(client, render):
+    src = render["options"][0]["url"]
+    m = Image.new("L", (200, 200), 0); ImageDraw.Draw(m).rectangle((40, 60, 150, 150), fill=255)
+    f = {"mask": ("m.png", _png(m), "image/png")}
+    assert _wait(client, client.post("/api/glass", data={"source": src, "style": "night", "glow": "0.8"}, files=f).json()["job_id"])["status"] == "done"
+    assert client.post("/api/glass", data={"source": src, "style": "zzz"}, files=f).status_code == 400
+    r = client.post("/api/apply_texture", data={"source": src, "material_id": "brick_red", "perspective": "1"}, files=f)
+    assert _wait(client, r.json()["job_id"])["status"] == "done"
+    q = '[[0.2,0.3],[0.75,0.3],[0.75,0.75],[0.2,0.75]]'
+    r = client.post("/api/apply_texture", data={"source": src, "material_id": "wood_oak", "quad": q}, files=f)
+    assert _wait(client, r.json()["job_id"])["status"] == "done"
+    assert client.post("/api/apply_texture", data={"source": src, "material_id": "wood_oak", "quad": "[1,2]"}, files=f).status_code == 400
+    # saved surfaces
+    assert client.post("/api/surfaces", data={"name": "Front Walls"}, files=f).json()["id"] == "front-walls"
+    assert any(s["id"] == "front-walls" for s in client.get("/api/surfaces").json())
+    assert client.get("/api/surfaces/front-walls.png").status_code == 200
+    client.delete("/api/surfaces/front-walls"); assert not client.get("/api/surfaces").json() or all(s["id"] != "front-walls" for s in client.get("/api/surfaces").json())
+    # PDF sheet and spec target
+    pdf = client.get(f"/api/sheet/{render['id']}/0"); assert pdf.status_code == 200 and pdf.content[:4] == b"%PDF"
+    sp = client.get(f"/api/export/{render['id']}/0?target=vray"); assert sp.status_code == 200 and "Render spec" in sp.text
+    assert client.get("/api/sheet/nope/0").status_code == 404
+
+
+def test_sketchup_idpass_script_download(client):
+    r = client.get("/api/sketchup_script?which=idpass"); assert r.status_code == 200 and "ID Pass" in r.text

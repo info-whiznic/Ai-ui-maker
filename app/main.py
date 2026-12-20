@@ -3,9 +3,10 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, UploadFile, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+import numpy as np
 from PIL import Image, ImageFilter
 
-from . import materials, pipeline, scoring, segment, sky as skymod
+from . import glass as glassmod, materials, pipeline, scoring, segment, sky as skymod, warp
 from .presets import BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -443,7 +444,20 @@ def _color_label(h):
     return f"{color_name(h)} ({h})"
 
 
-def build_spec(h, o):
+TARGET_HINTS = {
+    "vray": ("V-Ray", {"walls": "VRayMtl, diffuse + bump from plaster/stone map", "ceiling": "VRayMtl, wood or plaster diffuse",
+                       "frames": "VRayMtl, reflect 0.6 glossy 0.7 (powder-coated metal)", "gate": "VRayMtl, reflect 0.7 glossy 0.6, perforated opacity map",
+                       "compound": "VRayMtl, rough diffuse + bump", "railing": "VRayMtl glass, IOR 1.52, refract white", "ground": "VRayMtl, reflect 0.4, bump"}),
+    "lumion": ("Lumion", {"walls": "Plaster / Stone material, set colour + texture", "ceiling": "Wood or Plaster",
+                          "frames": "Metal (Painted)", "gate": "Metal (Painted) + custom opacity", "compound": "Concrete / Plaster",
+                          "railing": "Glass (Clear)", "ground": "Asphalt / Paving, enable reflection"}),
+    "d5": ("D5 Render", {"walls": "PBR Plaster/Stone: base colour + roughness 0.8", "ceiling": "PBR Wood",
+                         "frames": "PBR Metal: metallic 0.8, roughness 0.35", "gate": "PBR Metal + opacity map", "compound": "PBR Concrete",
+                         "railing": "Glass: transmission 1, IOR 1.5", "ground": "PBR Asphalt, wet: roughness 0.25"}),
+}
+
+
+def build_spec(h, o, target="generic"):
     """Markdown spec sheet for recreating a chosen option in V-Ray / Lumion / D5 / Enscape."""
     st, mat = h["settings"], o.get("materials") or {}
     names = {"walls": "Main facade walls", "ceiling": "Soffit / underside of balcony", "frames": "Window & door frames",
@@ -463,6 +477,8 @@ def build_spec(h, o):
         L.append(f"- **{label}:** " + ", ".join(b for b in bits if b)); rows += 1
     if not rows:
         L.append("- (kept as in the 3D model)")
+    if target in TARGET_HINTS:
+        L += ["", f"## {TARGET_HINTS[target][0]} material names", *[f"- {part}: {name}" for part, name in TARGET_HINTS[target][1].items() if mat.get(part)]]
     L += ["", "## Extras / objects", *([f"- {EXTRAS[e]}" for e in mat.get("extras", []) if e in EXTRAS] or ["- none"]), ""]
     L += ["## AI settings used", f"- Engine: {st.get('engine', '')}, steps: {st.get('steps') or 'default'}, "
           f"control: {st.get('modes', '')}, structure strength: {st.get('control_scale', '')}",
@@ -476,14 +492,14 @@ def build_spec(h, o):
 
 
 @app.get("/api/export/{job_id}/{index}")
-def export_spec(job_id: str, index: int):
+def export_spec(job_id: str, index: int, target: str = "generic"):
     h = next((x for x in _read_history() if x["id"] == job_id), None)
     if not h and job_id in JOBS:
         j = JOBS[job_id]; h = {"settings": j["settings"], "options": j["options"]}
     if not h or not (0 <= index < len(h["options"])):
         raise HTTPException(404, "Unknown render")
     from fastapi.responses import PlainTextResponse
-    return PlainTextResponse(build_spec(h, h["options"][index]), media_type="text/markdown",
+    return PlainTextResponse(build_spec(h, h["options"][index], target), media_type="text/markdown",
                              headers={"Content-Disposition": f'attachment; filename="render_spec_{job_id}_{index}.md"'})
 
 
@@ -532,10 +548,18 @@ def library_delete(lid: str):
 async def apply_texture(
     source: str = Form(...), mask: UploadFile = File(...), texture: UploadFile = File(None), material_id: str = Form(""),
     mode: str = Form("fit"), scale: float = Form(1.0), blend: float = Form(1.0), keep_shading: float = Form(0.8),
-    upscale: int = Form(0),
+    upscale: int = Form(0), perspective: int = Form(0), quad: str = Form(""),
 ):
     name, img = _load_source(source)
     mk = await _read_mask(mask)
+    corners = None
+    if quad:
+        try:
+            corners = json.loads(quad); assert len(corners) == 4 and all(len(c) == 2 for c in corners)
+            corners = [[float(a) * img.width, float(b) * img.height] for a, b in corners]   # sent as 0..1 fractions
+        except Exception:
+            raise HTTPException(400, "quad must be 4 [x,y] corners as 0..1 fractions")
+        perspective = 1
     if material_id:
         tex = _material_image(material_id)
     elif texture is not None and texture.filename:
@@ -545,9 +569,12 @@ async def apply_texture(
     mode = mode if mode in ("fit", "tile") else "fit"
 
     def work(progress, job):
-        out = pipeline.apply_texture(img, mk, tex, mode, scale, blend, keep_shading)
+        if perspective:
+            out = warp.apply_texture_persp(img, mk, tex, corners, 3.0 / max(scale, 0.2), keep_shading, blend)
+        else:
+            out = pipeline.apply_texture(img, mk, tex, mode, scale, blend, keep_shading)
         progress(job["total"])
-        yield (pipeline.upscale(out) if upscale else out), 0, "Your texture", f"texture pasted ({mode})"
+        yield (pipeline.upscale(out) if upscale else out), 0, "Your texture", f"texture pasted ({'perspective' if perspective else mode})"
     return _start_simple_job({"kind": "inpaint", "object": "texture", "source": name}, 1, "Applying texture", work)
 
 
@@ -581,10 +608,29 @@ async def add_text(
 async def api_segment(
     x: float = Form(...), y: float = Form(...), source: str = Form(""), image: UploadFile = File(None),
     tol: float = Form(14.0), bridge: int = Form(5), contiguous: int = Form(1),
+    engine: str = Form("color"), idpass: UploadFile = File(None), legend: UploadFile = File(None),
 ):
     """Click a wall/gate/glass and get back a mask of that surface (RGBA PNG, white where selected)."""
     import hashlib
     from fastapi.responses import Response
+    if idpass is not None and idpass.filename:           # exact material selection from a SketchUp ID pass
+        idimg = Image.open(io.BytesIO(await idpass.read())).convert("RGB")
+        if not (0 <= x <= 1 and 0 <= y <= 1):
+            raise HTTPException(400, "x and y must be between 0 and 1")
+        m, frac = segment.select_by_id(idimg, x, y)
+        res = _mask_png(m, frac)
+        if legend is not None and legend.filename:
+            try:
+                import colorsys
+                lg = json.loads(await legend.read()); a = np.array(idimg); h, w = a.shape[:2]
+                r, g, b = a[min(h - 1, int(y * h)), min(w - 1, int(x * w))] / 255.0
+                hh = colorsys.rgb_to_hsv(r, g, b)[0]
+                best = min(lg.items(), key=lambda kv: min(abs(colorsys.rgb_to_hsv(*[int(kv[0][i:i + 2], 16) / 255 for i in (1, 3, 5)])[0] - hh),
+                                                         1 - abs(colorsys.rgb_to_hsv(*[int(kv[0][i:i + 2], 16) / 255 for i in (1, 3, 5)])[0] - hh)))
+                res.headers["X-Material"] = best[1].encode("ascii", "ignore").decode()
+            except Exception:
+                pass
+        return res
     if image is not None and image.filename:
         data = await image.read(); img = Image.open(io.BytesIO(data)).convert("RGB"); key = hashlib.md5(data).hexdigest()
     elif source:
@@ -593,7 +639,13 @@ async def api_segment(
         raise HTTPException(400, "Send an image or a source.")
     if not (0 <= x <= 1 and 0 <= y <= 1):
         raise HTTPException(400, "x and y must be between 0 and 1")
-    m, frac = segment.select_surface(img, x, y, max(2.0, min(tol, 60.0)), max(0, min(bridge, 15)), bool(contiguous), key=key)
+    if engine == "sam" and not pipeline.MOCK:
+        try:
+            m, frac = segment.select_sam(img, x, y)
+        except Exception as e:
+            raise HTTPException(400, f"AI selection unavailable ({type(e).__name__}: {e}). Use the colour engine.")
+    else:
+        m, frac = segment.select_surface(img, x, y, max(2.0, min(tol, 60.0)), max(0, min(bridge, 15)), bool(contiguous), key=key)
     return _mask_png(m, frac)
 
 
@@ -695,8 +747,115 @@ def api_material_delete(mid: str):
 
 # ---------- SketchUp export script ----------
 @app.get("/api/sketchup_script")
-def sketchup_script():
-    f = ROOT / "tools" / "sketchup_export.rb"
+def sketchup_script(which: str = "export"):
+    f = ROOT / "tools" / ("sketchup_idpass.rb" if which == "idpass" else "sketchup_export.rb")
     if not f.is_file():
         raise HTTPException(404, "Script missing")
-    return FileResponse(f, filename="facade_ai_export.rb", media_type="text/plain")
+    return FileResponse(f, filename=("facade_ai_idpass.rb" if which == "idpass" else "facade_ai_export.rb"), media_type="text/plain")
+
+
+# ---------- glass reflections + interior glow ----------
+@app.post("/api/glass")
+async def api_glass(
+    source: str = Form(...), mask: UploadFile = File(...), style: str = Form("day"), reflect: float = Form(0.4),
+    glow: float = Form(0.0), bloom: float = Form(0.5), upscale: int = Form(0),
+):
+    name, img = _load_source(source)
+    mk = await _read_mask(mask)
+    if style not in skymod.SKIES:
+        raise HTTPException(400, "Unknown sky style")
+    reflect, glow, bloom = (max(0.0, min(v, 1.0)) for v in (reflect, glow, bloom))
+
+    def work(progress, job):
+        out = glassmod.glass_effect(img, mk, style, reflect, glow, bloom)
+        progress(job["total"])
+        yield (pipeline.upscale(out) if upscale else out), 0, "Glass", f"glass reflect {reflect} glow {glow}"
+    return _start_simple_job({"kind": "inpaint", "object": "glass", "source": name}, 1, "Glass & lighting", work)
+
+
+# ---------- named surfaces (saved selections) ----------
+SURFDIR = OUT / "surfaces"; SURFDIR.mkdir(exist_ok=True)
+
+
+@app.get("/api/surfaces")
+def surfaces_list():
+    out = []
+    for f in sorted(SURFDIR.glob("*.json")):
+        try:
+            d = json.loads(f.read_text())
+            if (SURFDIR / f"{d['id']}.png").is_file():
+                out.append(d)
+        except Exception:
+            pass
+    return out
+
+
+@app.post("/api/surfaces")
+async def surfaces_save(name: str = Form(...), mask: UploadFile = File(...)):
+    mk = await _read_mask(mask)
+    sid = _slug(name)
+    mk.save(SURFDIR / f"{sid}.png")
+    (SURFDIR / f"{sid}.json").write_text(json.dumps({"id": sid, "name": name.strip(), "size": list(mk.size)}))
+    return {"id": sid}
+
+
+@app.get("/api/surfaces/{sid}.png")
+def surfaces_get(sid: str):
+    f = SURFDIR / f"{Path(sid).name}.png"
+    if not f.is_file():
+        raise HTTPException(404, "Unknown surface")
+    return _mask_png(Image.open(f).convert("L"), 0.0)
+
+
+@app.delete("/api/surfaces/{sid}")
+def surfaces_delete(sid: str):
+    for ext in ("png", "json"):
+        (SURFDIR / f"{Path(sid).name}.{ext}").unlink(missing_ok=True)
+    return {"ok": True}
+
+
+# ---------- client presentation sheet (PDF) ----------
+@app.get("/api/sheet/{job_id}/{index}")
+def sheet(job_id: str, index: int):
+    from PIL import ImageDraw, ImageFont
+    from fastapi.responses import Response
+    h = next((x for x in _read_history() if x["id"] == job_id), None)
+    if not h and job_id in JOBS:
+        j = JOBS[job_id]; h = {"settings": j["settings"], "options": j["options"], "input_url": j.get("input_url", "")}
+    if not h or not (0 <= index < len(h["options"])):
+        raise HTTPException(404, "Unknown render")
+    o = h["options"][index]
+    W, H = 1754, 1240
+    pg = Image.new("RGB", (W, H), "white"); d = ImageDraw.Draw(pg)
+    def font(sz):
+        for f in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"):
+            try:
+                return ImageFont.truetype(f, sz)
+            except Exception:
+                pass
+        return ImageFont.load_default()
+    d.text((60, 40), "Facade concept", fill=(20, 20, 20), font=font(44))
+    d.text((60, 100), f"{o['label']}  ·  seed {o['seed']}", fill=(90, 90, 90), font=font(24))
+    render = Image.open(OUT / Path(o["url"]).name).convert("RGB"); render.thumbnail((900, 1000))
+    pg.paste(render, (60, 160))
+    x0 = 60 + render.width + 50; y = 160
+    inp = h.get("input_url") or ""
+    if inp and (OUT / Path(inp).name).is_file():
+        im = Image.open(OUT / Path(inp).name).convert("RGB"); im.thumbnail((360, 440))
+        d.text((x0, y), "Your 3D model", fill=(90, 90, 90), font=font(20)); pg.paste(im, (x0, y + 30)); y += im.height + 70
+    d.text((x0, y), "Palette", fill=(90, 90, 90), font=font(20)); y += 30
+    for i, c in enumerate(o.get("swatch", [])[:6]):
+        d.rectangle((x0 + i * 70, y, x0 + i * 70 + 60, y + 60), fill=c, outline=(160, 160, 160))
+    y += 85
+    names = {"walls": "Walls", "ceiling": "Soffit", "frames": "Frames", "gate": "Gate", "compound": "Side wall", "railing": "Railing", "ground": "Ground"}
+    d.text((x0, y), "Materials", fill=(90, 90, 90), font=font(20)); y += 30
+    for k, lab in names.items():
+        v = (o.get("materials") or {}).get(k)
+        if v:
+            t = v if isinstance(v, str) else ", ".join(b for b in (_color_label(v["color"]) if v.get("color") else "", v.get("texture", ""), v.get("material", "")) if b)
+            d.text((x0, y), f"{lab}: {t}"[:46], fill=(30, 30, 30), font=font(20)); y += 28
+    if o.get("structure") is not None:
+        y += 12; d.text((x0, y), f"Structure match {o['structure']}%   Colour match {o['color'] if o.get('color') is not None else 'n/a'}%", fill=(30, 30, 30), font=font(20))
+    d.text((60, H - 50), "AI concept for presentation. Final materials and geometry per the 3D model.", fill=(130, 130, 130), font=font(18))
+    buf = io.BytesIO(); pg.save(buf, "PDF", resolution=150)
+    return Response(buf.getvalue(), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="concept_{job_id}_{index}.pdf"'})
