@@ -138,12 +138,12 @@ def _run_job(job, src, keys, prompt, custom_txt, negative, mode_list, per_preset
                     name = f"{sid}_{m}.png"; im.save(OUT / name); job["control_maps"][m] = f"/outputs/{name}"
                 for im, sd in zip(imgs, used):   # options appear in the UI as soon as each finishes
                     name = f"{sid}_{key}_{sd}_{uuid.uuid4().hex[:6]}.png"
-                    im.save(OUT / name)
                     col, col_detail = scoring.color_score(im, ref_img, regions)
                     struct = scoring.structure_score(src, im)      # scored before upscaling (same grid as the control map)
                     if upscale:
                         job["stage"] = "Upscaling 2x"
                         im = pipeline.upscale(im)
+                    im.save(OUT / name)
                     job["options"].append({"preset": key, "label": PRESETS[key]["label"], "seed": sd,
                                            "url": f"/outputs/{name}", "prompt": full,
                                            "structure": struct,
