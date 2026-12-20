@@ -63,6 +63,18 @@ with **Stable Diffusion + ControlNet** (canny edges and/or depth keep the geomet
 - **Look packs.** *Export* / *Import* next to Saved setups share your setups as a JSON file.
 - **Fixes found while testing.** Changing the input photo no longer silently drops the reference photo; chained edits with *Upscale 2×* no longer double the image forever (edits stop upscaling past 2600 px); auto sky detection now stops at outlines, so pale skies no longer merge into white walls.
 
+### Fourth round: depth lighting, rooms, starter set, auto looks, revisions, decks
+
+![depth lighting, night with room glow, starter people and tree](examples/depth_room_starter.png)
+
+- **Depth lighting.** *Depth lighting* mode estimates depth with the DPT model (real run on CPU: ~20 s for a 450 px image) and shades each face by its angle to the sun, plus slight darkening of creases. The effect is subtle on flat SketchUp faces and stronger on recesses and fins. The sky is left alone. The result depends on the depth model, which can misjudge glass and thin fins.
+- **Room behind the windows.** *Hint of a room behind each window* gives every selected pane a lit ceiling, back wall, darker floor and a lamp, each different. It is a painted hint, not a modelled interior, and only as good as your glass selection (leaky selections glow the walls too).
+- **Edge blending.** *Edge softness* feathers the border of a pasted material; *Edge contact shadow* darkens a thin band just inside it so it does not look cut out.
+- **Starter set.** *Install starter set* adds 11 stylised trees, plants, people and cars that the app draws itself (no third-party images, no licence issues). They are simple shapes for massing and early concepts; import real photo packs for final images.
+- **Auto: 5 looks + client link.** One click renders 5 different palette and lighting combinations with your settings, ranks them by match score and publishes the best on a client review link (the client never sees scores). Under the hood this is the new `pairs` and `auto_review` options of `/api/generate`.
+- **Revision rounds.** Clients can tick *change request* on a comment. You see open requests under *Client links*, use one as a prompt, render, star the new results and publish them as a **new version on the same link** (older versions stay viewable by the client; open requests are marked done).
+- **Presentation deck.** *Download deck (PDF)* turns your starred renders into a multi-page PDF: cover, one page per option (render, model, palette, materials, scores), and a summary page.
+
 ## Run
 ```bash
 pip install -r requirements.txt
@@ -128,3 +140,16 @@ docker compose up --build            # NVIDIA GPU + nvidia-container-toolkit; ht
 | `HF_TOKEN`, `HF_HOME` | Hugging Face token / model cache folder |
 
 The Docker files are written but have **not been built or run** (no Docker daemon was available while developing). The same image should work on any GPU host (RunPod, Vast.ai, a cloud VM). CI (`.github/workflows/tests.yml`) runs the tests on every push and PR. Jobs are saved to `outputs/jobs/`; after a restart finished jobs are still available and interrupted ones are marked as such.
+
+## Matching a reference render (finishing pass)
+`app/finish.py` + `/api/match_reference` + `tools/compose_match_reference.py`: after the AI render, paste the real jaali gate, add the real name-plate text, take sky and side trees from the reference, grade colours to it, add glass reflections, arch LED glow and wet road. On the Moliya test (CPU SD1.5): colour match 63 → 87 %, structure 63 → 58 % (trees cover part of the edges). See `examples/match_reference_input_ai_final_reference.jpg` (input | AI | finished | reference). Remaining gaps: glass panes, hallucinated car, balcony swing, exact arch shapes — need a GPU/SDXL run.
+
+Second pass: openings are now exact pointed-arch shapes (`finish.pointed_arch`) turned into dark reflective glass with black frames and mullions (`dark_glass`), each arch gets its own LED outline (`glow_outline`, no merging), and unwanted objects such as a hallucinated car are painted out (`remove_region`). Colour match 87 %, structure 56 %.
+
+Third pass: `finish.lock_structure` softly re-draws input edges the render lost, lifting structure 56 → 63.5 % (colour 88.6 %). Full strength reaches 67 % but leaves visible line artefacts, so 0.7 is the default.
+
+### Auto-detect arches + Match-reference UI
+`finish.detect_arches` / `POST /api/detect_arches` find pointed arch openings automatically; `/api/match_reference` takes `arches=1` (dark glass + per-arch glow) and `remove_boxes` (paint out an object). In the UI: Edit objects → mode **Match a reference look**, with a *Preview arch detection* button that outlines what it found. Limits: may miss arches whose outline is faint or not on the same sill line; round or flat arches are not detected.
+
+### Draggable arches and before/after slider
+Edit objects → mode **Match a reference look** → *Detect arches → drag to fix* (or *+ Arch*): arches appear on the picture. With the **Arches** tool drag one to move it, drag its white corner dot to resize, drag on empty space to add one, double-click (or Delete key) to remove. Choose "my arches (drag to adjust)" and run. Every edit result now has a **Before/after** button with a draggable divider that compares against the picture you edited.

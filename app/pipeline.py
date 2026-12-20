@@ -105,6 +105,23 @@ def _get_pipe(engine, modes, use_ref=False):
     return pipe
 
 
+def fit_prompt(prompt, tokenizer, limit=75):
+    """CLIP reads only the first 77 tokens; anything after is silently ignored. Keep whole comma-separated phrases in
+    order until the budget is full and return (fitted_prompt, [dropped phrases])."""
+    chunks = [c.strip() for c in prompt.split(",") if c.strip()]
+    kept, dropped, used = [], [], 1
+    for c in chunks:
+        n = len(tokenizer(c, add_special_tokens=False).input_ids) + 1          # +1 for the comma
+        if used + n <= limit:
+            kept.append(c); used += n
+        else:
+            dropped.append(c)
+    return ", ".join(kept), dropped
+
+
+LAST_PROMPT = {"used": "", "dropped": []}
+
+
 def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
              steps=None, guidance=None, control_scale=1.0, engine="sd15",
              reference=None, ref_scale=0.6, regions=None, progress=None):
@@ -167,6 +184,8 @@ def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
         extra = {"ip_adapter_image": reference}
     ctrl = [maps[m] for m in modes]
     multi = len(ctrl) > 1
+    prompt, dropped = fit_prompt(prompt, pipe.tokenizer)
+    LAST_PROMPT.update(used=prompt, dropped=dropped)
     images = []
     for sd in seeds:  # one image per seed: reproducible and low-VRAM friendly
         r = pipe(prompt=prompt, negative_prompt=negative,

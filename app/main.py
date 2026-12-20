@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 import numpy as np
 from PIL import Image, ImageFilter
 
-from . import glass as glassmod, matchmat, materials, shadows, pipeline, scoring, segment, sky as skymod, warp
+from . import edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
 from .presets import BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -123,6 +123,9 @@ async def generate(
     control_scale: float = Form(1.0),
     seed: int = Form(-1),               # fixed seed => keep the same composition while editing prompt
     tune: int = Form(1),                # auto-tune: try this many candidates per wanted image, keep the best-scoring
+    pairs: str = Form(""),              # explicit "preset:combo,preset:combo" list instead of every preset x combo
+    auto_review: int = Form(0),         # 1 = when done, publish the best options as a client review link
+    review_title: str = Form("Facade concepts"),
 ):
     if image is not None and image.filename:
         sid = uuid.uuid4().hex[:10]
@@ -163,6 +166,16 @@ async def generate(
     except Exception:
         raise HTTPException(400, "Bad custom JSON")
     combo_keys = [c for c in combos.split(",") if c in COMBOS] or [""]   # "" = no combo (use Customize only)
+    plan = []
+    for pr in (pairs.split(",") if pairs else []):
+        k, _, c = pr.partition(":")
+        if k in PRESETS and (c in COMBOS or c == ""):
+            plan.append((k, c))
+    plan = plan[:12]
+    if plan:
+        keys = list(dict.fromkeys(k for k, _ in plan)); combo_keys = list(dict.fromkeys(c for _, c in plan))
+    else:
+        plan = [(k, c) for k in keys for c in combo_keys]
 
     settings = {"prompt": prompt, "negative": negative, "presets": ",".join(keys), "combos": ",".join(c for c in combo_keys if c), "per_preset": per_preset,
                 "modes": ",".join(mode_list), "engine": engine, "steps": steps, "guidance": guidance,
@@ -171,14 +184,14 @@ async def generate(
     eff_steps = steps or pipeline.ENGINES[engine]["steps"]
     settings["upscale"] = upscale
     job = {"id": uuid.uuid4().hex[:10], "source_id": sid, "status": "queued", "done": 0.0,
-           "total": float(len(keys) * len(combo_keys) * per_preset * tune * eff_steps), "options": [], "control_maps": {},
+           "total": float(len(plan) * per_preset * tune * eff_steps), "options": [], "control_maps": {},
            "error": None, "cancel": False, "created": time.time(), "started": None,
            "finished": None, "settings": settings, "stage": "Waiting for GPU",
            "input_url": f"/outputs/{sid}_crop.png"}
     JOBS[job["id"]] = job; _persist(job)
     threading.Thread(target=_run_job, daemon=True, args=(
         job, src, keys, prompt, custom_dict, combo_keys, negative, mode_list, per_preset, seed, steps, guidance,
-        control_scale, engine, ref_img, regions, ref_scale, upscale, tune)).start()
+        control_scale, engine, ref_img, regions, ref_scale, upscale, tune, plan, review_title if auto_review else "")).start()
     return {"job_id": job["id"], "source_id": sid}
 
 
@@ -208,14 +221,17 @@ def emit(job, c, key, ck, combo, full, sid, upscale, custom_dict, tried):
            "swatch": combo["swatch"] if combo else [], "materials": merge_custom(combo, custom_dict) if combo else custom_dict,
            "seed": c["seed"], "url": f"/outputs/{name}", "prompt": full, "structure": c["struct"],
            "color": c["col"], "color_detail": c["col_detail"]}
+    if c.get("dropped"):
+        opt["prompt_dropped"] = c["dropped"]                  # phrases that did not fit the model's 77-token limit
     if tried > 1:
         opt["tuned"] = {"tried": tried, "control_scale": round(c["cs"], 2), "ref_scale": round(c["rs"], 2), "score": round(c["score"], 1)}
     job["options"].append(opt)
 
 
 def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_list, per_preset, seed, steps, guidance,
-             control_scale, engine, ref_img, regions, ref_scale, upscale=0, tune=1):
+             control_scale, engine, ref_img, regions, ref_scale, upscale=0, tune=1, plan=None, review_title=""):
     sid = job["source_id"]
+    plan = plan or [(k, c) for k in keys for c in combo_keys]
 
     def progress(n):
         if job["cancel"]:
@@ -227,10 +243,10 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
             if job["cancel"]:
                 raise InterruptedError("cancelled")
             job["status"], job["started"] = "running", time.time(); _persist(job)
-            for key in keys:
-              n_cand = per_preset * tune
-              seeds = [seed + i if seed >= 0 else random.randint(0, 2**31 - 1) for i in range(n_cand)]  # same seeds for every combo => comparable
-              for ck in combo_keys:
+            n_cand = per_preset * tune
+            seeds = [seed + i if seed >= 0 else random.randint(0, 2**31 - 1) for i in range(n_cand)]  # same seeds for every look => comparable
+            for key, ck in plan:
+              if True:
                 combo = COMBOS.get(ck)
                 job["stage"] = f"Rendering {PRESETS[key]['label']}" + (f" · {combo['label']}" if combo else "")
                 custom_txt = build_custom(merge_custom(combo, custom_dict) if combo else custom_dict)
@@ -251,7 +267,7 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
                     col, col_detail = scoring.color_score(im, ref_img, regions)
                     struct = scoring.structure_score(src, im)      # scored before upscaling (same grid as the control map)
                     cands.append({"im": im, "seed": sd, "col": col, "col_detail": col_detail, "struct": struct, "cs": cs, "rs": rs,
-                                  "score": overall(struct, col)})
+                                  "score": overall(struct, col), "dropped": list(pipeline.LAST_PROMPT.get("dropped", [])) if not pipeline.MOCK else []})
                     if tune == 1:                                 # options appear in the UI as soon as each finishes
                         emit(job, cands.pop(), key, ck, combo, full, sid, upscale, custom_dict, 1)
                 if tune > 1:
@@ -259,6 +275,9 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
                     for c in best:
                         emit(job, c, key, ck, combo, full, sid, upscale, custom_dict, n_cand)
         job["status"], job["done"], job["stage"] = "done", job["total"], "Finished"
+        if review_title and job["options"]:
+            best = sorted(job["options"], key=lambda o: -overall(o.get("structure"), o.get("color")))[:8]
+            job["review"] = _make_review(review_title, [{"url": o["url"], "label": o["label"]} for o in best], job.get("input_url", ""), "")["url"]
     except InterruptedError:
         job["status"], job["stage"] = "cancelled", "Cancelled"
     except Exception as e:  # surface model-download / CUDA errors in the UI
@@ -333,7 +352,8 @@ def _start_simple_job(settings, total, stage, work):
                     fn = f"{uuid.uuid4().hex[:10]}_obj_{sd}.png"; im.save(OUT / fn)
                     job["options"].append({"preset": "inpaint", "kind": "inpaint", "label": label, "seed": sd,
                                            "url": f"/outputs/{fn}", "prompt": prompt, "structure": None,
-                                           "color": None, "color_detail": [], "swatch": [], "materials": {}})
+                                           "color": None, "color_detail": [], "swatch": [], "materials": {},
+                                           "before": f"/outputs/{settings['source']}" if settings.get("source") else None})
             job["status"], job["done"], job["stage"] = "done", job["total"], "Finished"
         except InterruptedError:
             job["status"], job["stage"] = "cancelled", "Cancelled"
@@ -567,6 +587,7 @@ async def apply_texture(
     mode: str = Form("fit"), scale: float = Form(1.0), blend: float = Form(1.0), keep_shading: float = Form(0.8),
     upscale: int = Form(0), perspective: int = Form(0), quad: str = Form(""),
     tint: str = Form(""), tint_strength: float = Form(0.8),
+    feather: float = Form(1.5), edge_shadow: float = Form(0.0),
 ):
     name, img = _load_source(source)
     mk = await _read_mask(mask)
@@ -596,6 +617,8 @@ async def apply_texture(
             out = warp.apply_texture_persp(img, mk, tex, corners, 3.0 / max(scale, 0.2), keep_shading, blend)
         else:
             out = pipeline.apply_texture(img, mk, tex, mode, scale, blend, keep_shading)
+        if feather > 2.0 or edge_shadow > 0:
+            out = edgemod.edge_blend(img, out, mk, max(0.0, min(feather, 20.0)), max(0.0, min(edge_shadow, 1.0)))
         progress(job["total"])
         yield _maybe_up(out, upscale), 0, "Your texture", f"texture pasted ({'perspective' if perspective else mode})"
     return _start_simple_job({"kind": "inpaint", "object": "texture", "source": name}, 1, "Applying texture", work)
@@ -782,7 +805,7 @@ def sketchup_script(which: str = "export"):
 async def api_glass(
     source: str = Form(...), mask: UploadFile = File(...), style: str = Form("day"), reflect: float = Form(0.4),
     glow: float = Form(0.0), bloom: float = Form(0.5), upscale: int = Form(0),
-    env: str = Form("sky"), horizon: float = Form(0.6),
+    env: str = Form("sky"), horizon: float = Form(0.6), room: int = Form(0),
 ):
     name, img = _load_source(source)
     mk = await _read_mask(mask)
@@ -791,7 +814,7 @@ async def api_glass(
     reflect, glow, bloom = (max(0.0, min(v, 1.0)) for v in (reflect, glow, bloom))
 
     def work(progress, job):
-        out = glassmod.glass_effect(img, mk, style, reflect, glow, bloom, env=env if env in ('sky', 'scene') else 'sky', horizon=horizon)
+        out = glassmod.glass_effect(img, mk, style, reflect, glow, bloom, env=env if env in ('sky', 'scene') else 'sky', horizon=horizon, room=bool(room))
         progress(job["total"])
         yield _maybe_up(out, upscale), 0, "Glass", f"glass reflect {reflect} glow {glow}"
     return _start_simple_job({"kind": "inpaint", "object": "glass", "source": name}, 1, "Glass & lighting", work)
@@ -841,46 +864,13 @@ def surfaces_delete(sid: str):
 # ---------- client presentation sheet (PDF) ----------
 @app.get("/api/sheet/{job_id}/{index}")
 def sheet(job_id: str, index: int):
-    from PIL import ImageDraw, ImageFont
     from fastapi.responses import Response
     h = next((x for x in _read_history() if x["id"] == job_id), None)
     if not h and job_id in JOBS:
         j = JOBS[job_id]; h = {"settings": j["settings"], "options": j["options"], "input_url": j.get("input_url", "")}
     if not h or not (0 <= index < len(h["options"])):
         raise HTTPException(404, "Unknown render")
-    o = h["options"][index]
-    W, H = 1754, 1240
-    pg = Image.new("RGB", (W, H), "white"); d = ImageDraw.Draw(pg)
-    def font(sz):
-        for f in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"):
-            try:
-                return ImageFont.truetype(f, sz)
-            except Exception:
-                pass
-        return ImageFont.load_default()
-    d.text((60, 40), "Facade concept", fill=(20, 20, 20), font=font(44))
-    d.text((60, 100), f"{o['label']}  ·  seed {o['seed']}", fill=(90, 90, 90), font=font(24))
-    render = Image.open(OUT / Path(o["url"]).name).convert("RGB"); render.thumbnail((900, 1000))
-    pg.paste(render, (60, 160))
-    x0 = 60 + render.width + 50; y = 160
-    inp = h.get("input_url") or ""
-    if inp and (OUT / Path(inp).name).is_file():
-        im = Image.open(OUT / Path(inp).name).convert("RGB"); im.thumbnail((360, 440))
-        d.text((x0, y), "Your 3D model", fill=(90, 90, 90), font=font(20)); pg.paste(im, (x0, y + 30)); y += im.height + 70
-    d.text((x0, y), "Palette", fill=(90, 90, 90), font=font(20)); y += 30
-    for i, c in enumerate(o.get("swatch", [])[:6]):
-        d.rectangle((x0 + i * 70, y, x0 + i * 70 + 60, y + 60), fill=c, outline=(160, 160, 160))
-    y += 85
-    names = {"walls": "Walls", "ceiling": "Soffit", "frames": "Frames", "gate": "Gate", "compound": "Side wall", "railing": "Railing", "ground": "Ground"}
-    d.text((x0, y), "Materials", fill=(90, 90, 90), font=font(20)); y += 30
-    for k, lab in names.items():
-        v = (o.get("materials") or {}).get(k)
-        if v:
-            t = v if isinstance(v, str) else ", ".join(b for b in (_color_label(v["color"]) if v.get("color") else "", v.get("texture", ""), v.get("material", "")) if b)
-            d.text((x0, y), f"{lab}: {t}"[:46], fill=(30, 30, 30), font=font(20)); y += 28
-    if o.get("structure") is not None:
-        y += 12; d.text((x0, y), f"Structure match {o['structure']}%   Colour match {o['color'] if o.get('color') is not None else 'n/a'}%", fill=(30, 30, 30), font=font(20))
-    d.text((60, H - 50), "AI concept for presentation. Final materials and geometry per the 3D model.", fill=(130, 130, 130), font=font(18))
+    pg = _sheet_page(h, h["options"][index])
     buf = io.BytesIO(); pg.save(buf, "PDF", resolution=150)
     return Response(buf.getvalue(), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="concept_{job_id}_{index}.pdf"'})
 
@@ -1079,6 +1069,25 @@ def _rev_write(d):
     (REVDIR / f"{d['token']}.json").write_text(json.dumps(d))
 
 
+def _clean_options(opts):
+    clean = []
+    for o in opts:
+        fn = Path(str(o.get("url", ""))).name
+        if not (OUT / fn).is_file() or not fn.lower().endswith((".png", ".jpg", ".jpeg")):
+            raise HTTPException(400, "Unknown image in options")
+        clean.append({"file": fn, "label": str(o.get("label", ""))[:80]})
+    return clean
+
+
+def _make_review(title, opts, input_url="", intro=""):
+    clean = _clean_options(opts)
+    inp = Path(input_url).name if input_url else ""
+    d = {"token": uuid.uuid4().hex[:20], "title": title[:120], "intro": intro[:1000], "options": clean, "versions": [],
+         "input": inp if inp and (OUT / inp).is_file() else "", "comments": [], "votes": {}, "created": time.time()}
+    _rev_write(d)
+    return {"token": d["token"], "url": f"/review/{d['token']}"}
+
+
 @app.post("/api/review/")
 async def review_create(title: str = Form("Facade concepts"), options: str = Form(...), input_url: str = Form(""), intro: str = Form("")):
     """options: JSON list of {url,label}. Creates an unguessable link a client can open without the password."""
@@ -1087,17 +1096,15 @@ async def review_create(title: str = Form("Facade concepts"), options: str = For
         assert isinstance(opts, list) and 1 <= len(opts) <= 12
     except Exception:
         raise HTTPException(400, "Send 1-12 options as JSON")
-    clean = []
-    for o in opts:
-        fn = Path(str(o.get("url", ""))).name
-        if not (OUT / fn).is_file() or not fn.lower().endswith((".png", ".jpg", ".jpeg")):
-            raise HTTPException(400, "Unknown image in options")
-        clean.append({"file": fn, "label": str(o.get("label", ""))[:80]})
-    inp = Path(input_url).name if input_url else ""
-    d = {"token": uuid.uuid4().hex[:20], "title": title[:120], "intro": intro[:1000], "options": clean,
-         "input": inp if inp and (OUT / inp).is_file() else "", "comments": [], "votes": {}, "created": time.time()}
-    _rev_write(d)
-    return {"token": d["token"], "url": f"/review/{d['token']}"}
+    return _make_review(title, opts, input_url, intro)
+
+
+def _rev_version(d, v):
+    """v: index into earlier versions, or None/len(versions) for the current one."""
+    vs = d.get("versions", [])
+    if v is None or v >= len(vs):
+        return {"options": d["options"], "note": d.get("note", ""), "created": d.get("updated", d["created"])}
+    return vs[max(v, 0)]
 
 
 @app.get("/review/{token}")
@@ -1107,28 +1114,32 @@ def review_page(token: str):
 
 
 @app.get("/api/review/{token}")
-def review_data(token: str):
+def review_data(token: str, v: int = -1):
     d = _rev_read(token)
-    return {"title": d["title"], "intro": d["intro"], "has_input": bool(d["input"]),
-            "options": [{"label": o["label"], "url": f"/api/review/{token}/image/{i}"} for i, o in enumerate(d["options"])],
+    nv = len(d.get("versions", []))
+    cur = nv if v < 0 or v > nv else v
+    ver = _rev_version(d, cur)
+    return {"title": d["title"], "intro": d["intro"], "has_input": bool(d["input"]), "version": cur, "versions": nv + 1, "note": ver.get("note", ""),
+            "options": [{"label": o["label"], "url": f"/api/review/{token}/image/{i}?v={cur}"} for i, o in enumerate(ver["options"])],
             "comments": d["comments"][-100:], "votes": d["votes"]}
 
 
 @app.get("/api/review/{token}/image/{i}")
-def review_image(token: str, i: int):
+def review_image(token: str, i: int, v: int = -1):
     d = _rev_read(token)
     if i == -1 and d["input"]:
         return FileResponse(OUT / d["input"])
-    if not (0 <= i < len(d["options"])):
+    ver = _rev_version(d, None if v < 0 else v)
+    if not (0 <= i < len(ver["options"])):
         raise HTTPException(404, "No such image")
-    return FileResponse(OUT / d["options"][i]["file"])
+    return FileResponse(OUT / ver["options"][i]["file"])
 
 
 _rev_lock = threading.Lock()
 
 
 @app.post("/api/review/{token}/comment")
-def review_comment(token: str, name: str = Form("Client"), text: str = Form(...), option: int = Form(-1)):
+def review_comment(token: str, name: str = Form("Client"), text: str = Form(...), option: int = Form(-1), kind: str = Form("comment")):
     text = text.strip()
     if not text or len(text) > 500:
         raise HTTPException(400, "Write a comment (up to 500 characters)")
@@ -1136,7 +1147,8 @@ def review_comment(token: str, name: str = Form("Client"), text: str = Form(...)
         d = _rev_read(token)
         if len(d["comments"]) >= 200:
             raise HTTPException(400, "Too many comments on this link")
-        d["comments"].append({"name": name.strip()[:40] or "Client", "text": text, "option": option, "time": time.time()})
+        d["comments"].append({"name": name.strip()[:40] or "Client", "text": text, "option": option, "time": time.time(),
+                              "kind": "change" if kind == "change" else "comment", "version": len(d.get("versions", [])), "resolved": False})
         _rev_write(d)
     return {"ok": True}
 
@@ -1150,3 +1162,245 @@ def review_vote(token: str, option: int = Form(...), voter: str = Form("Client")
         d["votes"][voter.strip()[:40] or "Client"] = option
         _rev_write(d)
     return {"ok": True, "votes": d["votes"]}
+
+
+# ---------- owner side of review links (password protected, unlike /api/review/<token>) ----------
+@app.get("/api/reviews")
+def reviews_list():
+    out = []
+    for f in sorted(REVDIR.glob("*.json"), key=lambda p: -p.stat().st_mtime):
+        try:
+            d = json.loads(f.read_text())
+        except Exception:
+            continue
+        reqs = [dict(c, index=i) for i, c in enumerate(d["comments"]) if c.get("kind") == "change" and not c.get("resolved")]
+        out.append({"token": d["token"], "url": f"/review/{d['token']}", "title": d["title"], "created": d["created"],
+                    "versions": len(d.get("versions", [])) + 1, "options": len(d["options"]), "comments": len(d["comments"]),
+                    "votes": d["votes"], "requests": reqs})
+    return out
+
+
+@app.post("/api/reviews/{token}/version")
+def reviews_new_version(token: str, options: str = Form(...), note: str = Form("")):
+    """Publish a revised set on the same link; the earlier set stays viewable as the previous version."""
+    try:
+        opts = json.loads(options); assert isinstance(opts, list) and 1 <= len(opts) <= 12
+    except Exception:
+        raise HTTPException(400, "Send 1-12 options as JSON")
+    clean = _clean_options(opts)
+    with _rev_lock:
+        d = _rev_read(token)
+        d.setdefault("versions", []).append({"options": d["options"], "note": d.get("note", ""), "created": d.get("updated", d["created"])})
+        d["options"], d["note"], d["updated"], d["votes"] = clean, note[:300], time.time(), {}
+        for c in d["comments"]:
+            if c.get("kind") == "change":
+                c["resolved"] = True                            # the new version answers the open requests
+        _rev_write(d)
+    return {"versions": len(d["versions"]) + 1}
+
+
+@app.post("/api/reviews/{token}/resolve")
+def reviews_resolve(token: str, index: int = Form(...)):
+    with _rev_lock:
+        d = _rev_read(token)
+        if not (0 <= index < len(d["comments"])):
+            raise HTTPException(400, "No such comment")
+        d["comments"][index]["resolved"] = True; _rev_write(d)
+    return {"ok": True}
+
+
+@app.delete("/api/reviews/{token}")
+def reviews_delete(token: str):
+    (REVDIR / f"{Path(token).name}.json").unlink(missing_ok=True)
+    return {"ok": True}
+
+
+# ---------- depth lighting, starter library, multi-page deck ----------
+@app.post("/api/relight")
+async def api_relight(
+    source: str = Form(...), azimuth: float = Form(35), elevation: float = Form(45), strength: float = Form(0.6),
+    ambient: float = Form(0.55), mask: UploadFile = File(None), upscale: int = Form(0),
+):
+    """Light the facade from the real depth of the picture (normals from a depth model). Needs the depth model on first use."""
+    name, img = _load_source(source)
+    sk = await _read_mask(mask) if mask is not None and mask.filename else segment.auto_sky(img, 5)[0]
+
+    def work(progress, job):
+        job["stage"] = "Estimating depth"
+        depth = pipeline.depth_map(img)
+        out = relightmod.relight(img, depth, max(-90, min(azimuth, 90)), elevation, max(0.0, min(strength, 1.0)), max(0.1, min(ambient, 0.95)), sky_mask=sk)
+        progress(job["total"])
+        yield _maybe_up(out, upscale), 0, "Depth lighting", f"relight az {azimuth:g} el {elevation:g}"
+    return _start_simple_job({"kind": "inpaint", "object": "relight", "source": name}, 1, "Lighting from depth", work)
+
+
+@app.post("/api/library/starter")
+def library_starter():
+    """Install the app's own stylised trees, plants, people and cars as library cut-outs."""
+    added = [_library_save(n, im, cat) for n, cat, im in starter.starter_set()]
+    return {"added": added}
+
+
+def _find_options(urls):
+    found = []
+    pool = _read_history() + [{"settings": j["settings"], "options": j["options"], "input_url": j.get("input_url", ""), "id": j["id"]} for j in JOBS.values()]
+    for u in urls:
+        fn = Path(u).name
+        for h in pool:
+            o = next((o for o in h["options"] if Path(o["url"]).name == fn), None)
+            if o:
+                found.append((h, o)); break
+    return found
+
+
+def _sheet_page(h, o):
+    from PIL import ImageDraw, ImageFont
+    W, H = 1754, 1240
+    pg = Image.new("RGB", (W, H), "white"); d = ImageDraw.Draw(pg)
+    def font(sz):
+        for f in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"):
+            try:
+                return ImageFont.truetype(f, sz)
+            except Exception:
+                pass
+        return ImageFont.load_default()
+    d.text((60, 40), "Facade concept", fill=(20, 20, 20), font=font(44))
+    d.text((60, 100), f"{o['label']}  ·  seed {o['seed']}", fill=(90, 90, 90), font=font(24))
+    render = Image.open(OUT / Path(o["url"]).name).convert("RGB"); render.thumbnail((900, 1000))
+    pg.paste(render, (60, 160))
+    x0 = 60 + render.width + 50; y = 160
+    inp = h.get("input_url") or ""
+    if inp and (OUT / Path(inp).name).is_file():
+        im = Image.open(OUT / Path(inp).name).convert("RGB"); im.thumbnail((360, 440))
+        d.text((x0, y), "Your 3D model", fill=(90, 90, 90), font=font(20)); pg.paste(im, (x0, y + 30)); y += im.height + 70
+    d.text((x0, y), "Palette", fill=(90, 90, 90), font=font(20)); y += 30
+    for i, c in enumerate(o.get("swatch", [])[:6]):
+        d.rectangle((x0 + i * 70, y, x0 + i * 70 + 60, y + 60), fill=c, outline=(160, 160, 160))
+    y += 85
+    names = {"walls": "Walls", "ceiling": "Soffit", "frames": "Frames", "gate": "Gate", "compound": "Side wall", "railing": "Railing", "ground": "Ground"}
+    d.text((x0, y), "Materials", fill=(90, 90, 90), font=font(20)); y += 30
+    for k, lab in names.items():
+        v = (o.get("materials") or {}).get(k)
+        if v:
+            t = v if isinstance(v, str) else ", ".join(b for b in (_color_label(v["color"]) if v.get("color") else "", v.get("texture", ""), v.get("material", "")) if b)
+            d.text((x0, y), f"{lab}: {t}"[:46], fill=(30, 30, 30), font=font(20)); y += 28
+    if o.get("structure") is not None:
+        y += 12; d.text((x0, y), f"Structure match {o['structure']}%   Colour match {o['color'] if o.get('color') is not None else 'n/a'}%", fill=(30, 30, 30), font=font(20))
+    d.text((60, H - 50), "AI concept for presentation. Final materials and geometry per the 3D model.", fill=(130, 130, 130), font=font(18))
+    return pg
+
+
+def _deck_pages(pairs, title):
+    from PIL import ImageDraw, ImageFont
+    W, H = 1754, 1240
+    def font(sz):
+        try:
+            return ImageFont.truetype("DejaVuSans.ttf", sz)
+        except Exception:
+            return ImageFont.load_default()
+    cover = Image.new("RGB", (W, H), (24, 26, 31)); d = ImageDraw.Draw(cover)
+    d.text((100, 480), title[:60], fill=(240, 240, 240), font=font(72)); d.text((100, 590), f"{len(pairs)} concept option(s)", fill=(224, 164, 88), font=font(32))
+    first = Image.open(OUT / Path(pairs[0][1]["url"]).name).convert("RGB"); first.thumbnail((620, 700)); cover.paste(first, (W - first.width - 100, (H - first.height) // 2))
+    pages = [cover] + [_sheet_page(h, o) for h, o in pairs]
+    summ = Image.new("RGB", (W, H), "white"); d = ImageDraw.Draw(summ); d.text((60, 40), "Summary", fill=(20, 20, 20), font=font(44))
+    y = 130
+    for i, (h, o) in enumerate(pairs):
+        t = Image.open(OUT / Path(o["url"]).name).convert("RGB"); t.thumbnail((160, 110)); summ.paste(t, (60, y))
+        sc = f"structure {o['structure']}%  colour {o['color'] if o.get('color') is not None else 'n/a'}%" if o.get("structure") is not None else ""
+        d.text((250, y + 10), f"{i + 1}. {o['label']}", fill=(30, 30, 30), font=font(26)); d.text((250, y + 52), sc, fill=(110, 110, 110), font=font(20))
+        y += 130
+        if y > H - 150:
+            break
+    return pages + [summ]
+
+
+@app.post("/api/deck")
+async def api_deck(urls: str = Form(...), title: str = Form("Facade concepts")):
+    """Multi-page PDF: cover, one page per option (render, model, palette, materials, scores), summary."""
+    from fastapi.responses import Response
+    try:
+        ul = json.loads(urls); assert isinstance(ul, list) and 1 <= len(ul) <= 12
+    except Exception:
+        raise HTTPException(400, "Send 1-12 image urls as JSON")
+    found = _find_options(ul)
+    if not found:
+        raise HTTPException(404, "Those renders were not found in the history")
+    pages = _deck_pages(found, title)
+    buf = io.BytesIO(); pages[0].save(buf, "PDF", resolution=150, save_all=True, append_images=pages[1:])
+    return Response(buf.getvalue(), media_type="application/pdf", headers={"Content-Disposition": 'attachment; filename="concept_deck.pdf"'})
+
+
+# ---------- match a render to a reference look ----------
+@app.post("/api/match_reference")
+async def api_match_reference(
+    source: str = Form(...), reference: UploadFile = File(...),
+    grade: float = Form(0.7), swap_sky: int = Form(1), foliage: int = Form(1), road: float = Form(0.0), base_y: float = Form(0.9),
+    downlights: int = Form(0), soffit: UploadFile = File(None), glass: UploadFile = File(None), trim: int = Form(0),
+    lamps: str = Form("[]"), upscale: int = Form(0), arches: int = Form(0), arch_kind: str = Form("auto"), arch_boxes: str = Form("[]"), remove_boxes: str = Form("[]"),
+):
+    """Pull a render toward a reference image: sky, side foliage, colour grade, wet road, plus optional lights on
+    a soffit (downlights), glass openings (warm outline) and wall lamps (list of [x, y] fractions)."""
+    name, img = _load_source(source)
+    ref = Image.open(io.BytesIO(await reference.read())).convert("RGB")
+    soff = await _read_mask(soffit) if soffit is not None and soffit.filename and downlights > 0 else None
+    gls = await _read_mask(glass) if glass is not None and glass.filename and (trim or arches == 2) else None
+    if arch_kind not in ("auto", "pointed", "round", "box_round", "box_pointed", "shape"):
+        raise HTTPException(400, "arch_kind must be auto, pointed, round, box_round, box_pointed or shape")
+    try:
+        lamp_pts = [(float(a), float(b)) for a, b in json.loads(lamps or "[]")][:12]
+    except Exception:
+        raise HTTPException(400, "lamps must be a JSON list of [x, y] fractions")
+
+    try:
+        arch_list = [tuple(float(v) for v in b[:4]) for b in json.loads(arch_boxes or "[]")][:20]
+    except Exception:
+        raise HTTPException(400, "arch_boxes must be a JSON list of [x, y, w, h] pixel boxes")
+    try:
+        remove_list = [tuple(int(v) for v in b) for b in json.loads(remove_boxes or "[]")][:6]
+    except Exception:
+        raise HTTPException(400, "remove_boxes must be a JSON list of [x0, y0, x1, y1] pixel boxes")
+
+    def work(progress, job):
+        out = img; steps = []
+        if swap_sky:
+            out, q = finishmod.sky_from_reference(out, ref, 0.2); steps.append("sky")
+        if foliage:
+            out, _ = finishmod.add_foliage_from_reference(out, ref); steps.append("foliage")
+        if grade > 0:
+            out = finishmod.grade_to_reference(out, ref, max(0.0, min(grade, 1.0))); steps.append("grade")
+        if arches:
+            if arches == 3:                          # arches the user placed / dragged in the editor
+                ms = finishmod.arches_exact(out.size, arch_list, "pointed" if arch_kind == "pointed" else "round")
+            elif arches == 2 and gls is not None:      # openings come from the user's own painted / click-selected areas
+                ms = finishmod.arch_hulls(gls) if arch_kind == "shape" else finishmod.arches_from_boxes(gls, "pointed" if arch_kind == "box_pointed" else "round")
+            else:
+                bx, kd = finishmod.detect_arches(out, kind=arch_kind if arch_kind in ("pointed", "round") else "auto", return_kind=True)
+                ms = finishmod.arch_masks(out, bx, kd) if bx else []
+            if not ms: steps.append("arches: none found")
+            for m in ms: out = finishmod.dark_glass(out, m)
+            for m in ms: out = finishmod.glow_outline(out, m, strength=0.8)
+            if ms: steps.append(f"{len(ms)} arches (glass + glow)")
+        if remove_list:
+            for b in remove_list: out = finishmod.remove_region(out, b)
+            steps.append("removed object")
+        if road > 0:
+            out = finishmod.wet_road(out, base_y, max(0.0, min(road, 1.0))); steps.append("wet road")
+        if soff is not None:
+            out = finishmod.add_downlights(out, soff, max(1, min(downlights, 20))); steps.append("downlights")
+        if gls is not None and trim:
+            out = finishmod.add_trim_glow(out, gls); steps.append("trim glow")
+        if lamp_pts:
+            out = finishmod.add_wall_lamps(out, lamp_pts); steps.append("lamps")
+        progress(job["total"])
+        yield _maybe_up(out, upscale), 0, "Matched to reference", "match reference: " + ", ".join(steps)
+    return _start_simple_job({"kind": "inpaint", "object": "match", "source": name}, 1, "Matching the reference", work)
+
+
+@app.post("/api/detect_arches")
+async def api_detect_arches(source: str = Form(...), arch_kind: str = Form("auto")):
+    """Find pointed-arch openings in a picture: boxes [x, y, w, h] in pixels, left to right."""
+    name, img = _load_source(source)
+    if arch_kind not in ("auto", "pointed", "round", "box_round", "box_pointed", "shape"):
+        raise HTTPException(400, "arch_kind must be auto, pointed, round, box_round, box_pointed or shape")
+    boxes, kind = finishmod.detect_arches(img, kind=arch_kind, return_kind=True)
+    return {"count": len(boxes), "boxes": boxes, "kind": kind, "size": list(img.size)}
