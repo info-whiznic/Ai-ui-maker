@@ -60,7 +60,8 @@ COLOR_NAMES = {
 }
 
 # Architecture styles: they REPLACE the default Indian-facade base text (key "base") so the style is not fought by it.
-_GEN = "photorealistic architectural exterior render, front elevation, 8k, ultra detailed, vray, sharp focus"
+_GEN = "photorealistic architectural exterior render, front elevation, 8k, ultra detailed, vray, sharp focus, clear glass windows with thin dark frames"
+CLEAN_NEG = "wooden doors on windows, swimming pool, car, people, text artifacts, extra buildings"
 STYLES = {
     "st_minimal": {"label": "Style · Modern minimalist", "base": _GEN,
         "prompt": "modern minimalist house, clean white and light-grey volumes, flat roof, large frameless glass, thin black steel frames, no ornament, simple landscaping",

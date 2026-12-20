@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 from . import edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
 from . import presets as presetmod
-from .presets import BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
+from .presets import CLEAN_NEG, BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "outputs"
@@ -89,9 +89,21 @@ def index():
     return FileResponse(ROOT / "static" / "index.html")
 
 
+def _sec_per_step():
+    """Measured seconds per denoising step from the last real renders (None before the first one)."""
+    try:
+        for h in (json.loads(HISTORY.read_text()) if HISTORY.exists() else []):
+            if h.get("sec_per_step"):
+                return h["sec_per_step"]
+    except Exception:
+        pass
+    return None
+
+
 @app.get("/api/config")
 def config():
     return {"mock": pipeline.MOCK, "default_engine": os.getenv("DEFAULT_ENGINE", "sdxl"), "base": BASE, "negative": NEGATIVE,
+            "sec_per_step": _sec_per_step(),
             "engines": {k: {"label": v["label"], "steps": v["steps"], "guidance": v["guidance"]} for k, v in pipeline.ENGINES.items()},
             "objects": {k: {"label": v["label"], "styles": list(v["styles"])} for k, v in OBJECTS.items()},
             "combos": {k: {"label": v["label"], "swatch": v["swatch"]} for k, v in COMBOS.items()},
@@ -129,6 +141,8 @@ async def generate(
     pairs: str = Form(""),              # explicit "preset:combo,preset:combo" list instead of every preset x combo
     auto_review: int = Form(0),         # 1 = when done, publish the best options as a client review link
     review_title: str = Form("Facade concepts"),
+    keep_colors: float = Form(0),       # 0-1: pull the render's colours back toward the input model's own colours
+    clean: int = Form(1),               # 1 = extra negatives: no wooden-door glass, pools, cars, people, stray text
 ):
     if image is not None and image.filename:
         sid = uuid.uuid4().hex[:10]
@@ -183,14 +197,15 @@ async def generate(
     settings = {"prompt": prompt, "negative": negative, "presets": ",".join(keys), "combos": ",".join(c for c in combo_keys if c), "per_preset": per_preset,
                 "modes": ",".join(mode_list), "engine": engine, "steps": steps, "guidance": guidance,
                 "control_scale": control_scale, "seed": seed, "custom": custom, "ref_scale": ref_scale,
-                "used_reference": ref_img is not None, "regions": len(regions), "tune": tune}
+                "used_reference": ref_img is not None, "regions": len(regions), "tune": tune,
+                "keep_colors": keep_colors, "clean": clean}
     eff_steps = steps or pipeline.ENGINES[engine]["steps"]
     settings["upscale"] = upscale
     job = {"id": uuid.uuid4().hex[:10], "source_id": sid, "status": "queued", "done": 0.0,
            "total": float(len(plan) * per_preset * tune * eff_steps), "options": [], "control_maps": {},
            "error": None, "cancel": False, "created": time.time(), "started": None,
            "finished": None, "settings": settings, "stage": "Waiting for GPU",
-           "input_url": f"/outputs/{sid}_crop.png"}
+           "input_url": f"/outputs/{sid}_crop.png", "opts": {"keep_colors": max(0.0, min(keep_colors, 1.0)), "clean": bool(clean)}}
     JOBS[job["id"]] = job; _persist(job)
     threading.Thread(target=_run_job, daemon=True, args=(
         job, src, keys, prompt, custom_dict, combo_keys, negative, mode_list, per_preset, seed, steps, guidance,
@@ -222,7 +237,7 @@ def emit(job, c, key, ck, combo, full, sid, upscale, custom_dict, tried):
     im.save(OUT / name)
     opt = {"preset": key, "label": PRESETS[key]["label"] + (" · " + combo["label"] if combo else ""), "combo": ck,
            "swatch": combo["swatch"] if combo else [], "materials": merge_custom(combo, custom_dict) if combo else custom_dict,
-           "seed": c["seed"], "url": f"/outputs/{name}", "prompt": full, "structure": c["struct"],
+           "seed": c["seed"], "url": f"/outputs/{name}", "prompt": full, "structure": c["struct"], "layout": c.get("layout"),
            "color": c["col"], "color_detail": c["col_detail"]}
     if c.get("dropped"):
         opt["prompt_dropped"] = c["dropped"]                  # phrases that did not fit the model's 77-token limit
@@ -259,17 +274,22 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
                     cs, rs = tune_params(ci, tune, control_scale, ref_scale)
                     if tune > 1:
                         job["stage"] = f"Auto-tune {ci + 1}/{n_cand} · {PRESETS[key]['label']}" + (f" · {combo['label']}" if combo else "")
+                    neg_all = negative + (", " + PRESETS[key]["negative"] if PRESETS[key].get("negative") else "") + (", " + CLEAN_NEG if job.get("opts", {}).get("clean") else "")
                     maps, imgs, used = pipeline.generate(
-                        src, full, (negative + (", " + PRESETS[key]["negative"] if PRESETS[key].get("negative") else "")), mode_list, 1, [sd0],
+                        src, full, neg_all, mode_list, 1, [sd0],
                         steps=steps, guidance=guidance, control_scale=cs, engine=engine,
                         reference=ref_img, regions=[dict(r) for r in regions],
                         ref_scale=max(0.0, min(rs, 1.0)), progress=progress)
                     for m, im in maps.items():
                         name = f"{sid}_{m}.png"; im.save(OUT / name); job["control_maps"][m] = f"/outputs/{name}"
                     im, sd = imgs[0], used[0]
+                    kc = job.get("opts", {}).get("keep_colors", 0)
+                    if kc > 0:
+                        im = finishmod.colour_lock(im, src, kc)
                     col, col_detail = scoring.color_score(im, ref_img, regions)
                     struct = scoring.structure_score(src, im)      # scored before upscaling (same grid as the control map)
-                    cands.append({"im": im, "seed": sd, "col": col, "col_detail": col_detail, "struct": struct, "cs": cs, "rs": rs,
+                    lay = scoring.layout_score(src, im)
+                    cands.append({"im": im, "seed": sd, "col": col, "col_detail": col_detail, "struct": struct, "layout": lay, "cs": cs, "rs": rs,
                                   "score": overall(struct, col), "dropped": list(pipeline.LAST_PROMPT.get("dropped", [])) if not pipeline.MOCK else []})
                     if tune == 1:                                 # options appear in the UI as soon as each finishes
                         emit(job, cands.pop(), key, ck, combo, full, sid, upscale, custom_dict, 1)
@@ -291,6 +311,8 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
             hist = json.loads(HISTORY.read_text()) if HISTORY.exists() else []
             hist.insert(0, {"id": job["id"], "source_id": sid, "input_url": job.get("input_url", ""), "time": job["finished"],
                             "status": job["status"], "seconds": round(job["finished"] - job["started"], 1),
+                            "sec_per_step": (round((job["finished"] - job["started"]) / job["total"], 2)
+                                             if job["status"] == "done" and job["total"] and not pipeline.MOCK else None),
                             "settings": job["settings"], "options": job["options"]})
             HISTORY.write_text(json.dumps(hist[:50]))
 
@@ -629,6 +651,21 @@ async def apply_texture(
         progress(job["total"])
         yield _maybe_up(out, upscale), 0, "Your texture", f"texture pasted ({'perspective' if perspective else mode})"
     return _start_simple_job({"kind": "inpaint", "object": "texture", "source": name}, 1, "Applying texture", work)
+
+
+@app.post("/api/restore")
+async def restore(source: str = Form(...), original: str = Form(...), mask: UploadFile = File(...),
+                  feather: float = Form(3.0), upscale: int = Form(0)):
+    """Bring a painted area back exactly as in the original model (lost name plate, gate, text, a window...)."""
+    name, img = _load_source(source)
+    _, orig = _load_source(original)
+    mk = await _read_mask(mask)
+
+    def work(progress, job):
+        out = finishmod.restore_from_original(img, orig, mk, max(0.0, min(feather, 15.0)))
+        progress(job["total"])
+        yield _maybe_up(out, upscale), 0, "Restored from original", "area restored from your model"
+    return _start_simple_job({"kind": "inpaint", "object": "restore", "source": name}, 1, "Restoring", work)
 
 
 @app.post("/api/add_text")

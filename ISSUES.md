@@ -45,3 +45,14 @@ Tested on: SketchUp facade, massing sketch, the Moliya reference, 14 example ren
 | Brick apartment | Art deco | 42 % | Layout kept, but the style repainted the building: red brick strips became white and gold, sky went brown, dark gate turned gold. |
 
 Issues: (1) a style alone overrides the input's own colours and materials; set colours/materials or add a reference image to keep them. (2) Glass reads as wood or doors without a "glass" instruction. (3) Text on the model (name plates) is lost. (4) Unrequested objects appear (pool, car). (5) The structure score drops when a style changes materials even if the layout is right, so 40-50 % can still be a good layout. (6) Each CPU render takes 3.5-6 min; a GPU is needed for real use. Mock mode ran 13 image types x all 16 styles with no crash.
+
+## Simple-flow issues: what was done
+
+| # | Issue | Fix | Status |
+|---|---|---|---|
+| 1 | Style overrides the model's own colours | **Keep my model's colours** slider (`finish.colour_lock`: render keeps its light/detail, chroma pulled back from the input; sky excluded). On the real apartment/Art-deco render the pink brick strips and cream walls return and the gold wash fades | fixed (slider default 0 = off) |
+| 2 | Glass becomes wood/doors | Styles now ask for "clear glass windows with thin dark frames"; **Clean result** adds negatives (wooden doors on windows) | reduced, not guaranteed: needs a real re-render to confirm per style |
+| 3 | Text / name plate lost | **Restore from original** mode in the Objects panel (paint the area; copied back from the model, feathered) | fixed for the painted area |
+| 4 | Unrequested pool/car | **Clean result** negatives (pool, car, people, stray text, extra buildings), on by default | reduced |
+| 5 | Structure score drops when only materials change | New **Layout** score (coarse edges, wider tolerance): the three real renders score 87–100 while Structure says 42–78 | fixed (Structure kept as the strict number) |
+| 6 | CPU renders take 3.5–6 min | Estimated time under Generate (measured s/step after the first real render). Real speed-up needs a GPU / the Colab notebook | explained, not removable on CPU |

@@ -441,3 +441,37 @@ def reflect_glass(img, hull, sky=(150, 185, 225), strength=0.35, frame=True):
         ring = (cv2.dilate(hull, np.ones((5, 5), np.uint8)) - cv2.erode(hull, np.ones((5, 5), np.uint8))).astype(np.float32)[..., None]
         a = a * (1 - ring * 0.35) + np.array((20, 20, 22), np.float32) * ring * 0.35
     return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+
+
+def colour_lock(out, src, strength=0.85, sky_mask=None):
+    """Put the INPUT model's own colours back onto a render: keep the render's lightness/detail (L) but pull the
+    chroma (a,b) toward the input's locally-averaged chroma. Sky is left to the render. Returns an RGB image."""
+    out = out.convert("RGB")
+    W, H = out.size
+    s = src.convert("RGB").resize((W, H), Image.LANCZOS)
+    sig = max(2.0, W / 90)
+    lo = cv2.cvtColor(np.array(out), cv2.COLOR_RGB2LAB).astype(np.float32)
+    ls = cv2.cvtColor(np.array(s), cv2.COLOR_RGB2LAB).astype(np.float32)
+    ab_s = cv2.GaussianBlur(ls[..., 1:], (0, 0), sig)
+    w = np.full((H, W), float(strength), np.float32)
+    try:
+        sk = sky_mask if sky_mask is not None else segment.auto_sky(src)[0]
+        sk = np.array(sk.resize((W, H), Image.BILINEAR), np.float32) / 255.0
+        w *= 1.0 - cv2.GaussianBlur(sk, (0, 0), 3)
+    except Exception:
+        pass
+    # near-grey input pixels (white/glass) carry little colour information: do not push the render toward grey there
+    chroma = np.hypot(ab_s[..., 0] - 128, ab_s[..., 1] - 128)
+    w *= np.clip(chroma / 10.0, 0.25, 1.0)
+    lo[..., 1:] = lo[..., 1:] * (1 - w[..., None]) + ab_s * w[..., None]
+    return Image.fromarray(cv2.cvtColor(np.clip(lo, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB))
+
+
+def restore_from_original(out, src, mask, feather=3):
+    """Paste pixels of the original model (same framing) into the render inside a painted mask (name plate, gate, ...)."""
+    out = out.convert("RGB")
+    s = src.convert("RGB").resize(out.size, Image.LANCZOS)
+    m = mask.convert("L").resize(out.size, Image.BILINEAR)
+    if feather:
+        m = m.filter(ImageFilter.GaussianBlur(feather))
+    return Image.composite(s, out, m)

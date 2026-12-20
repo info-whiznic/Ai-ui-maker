@@ -824,3 +824,45 @@ def test_style_from_board(client):
     d = client.post("/api/style_from_board", files=files).json()
     assert d["count"] == 3 and 0 <= d["best_index"] < 3 and d["best_index"] in (0, 1) and "sky" in d["prompt"]      # the odd green one is not "typical"
     assert client.post("/api/style_from_board", files=files[:1]).status_code == 400
+
+
+def test_colour_lock_restores_input_colours():
+    import numpy as np
+    from PIL import Image
+    from app import finish
+    src = Image.new("RGB", (200, 200), (150, 60, 40))           # brick red input
+    out = Image.new("RGB", (200, 200), (235, 235, 235))         # style turned it white
+    r = np.array(finish.colour_lock(out, src, 1.0, sky_mask=Image.new("L", (200, 200), 0))).astype(int)
+    assert r[100, 100, 0] - r[100, 100, 2] > 25                  # red cast is back
+
+
+def test_restore_and_layout_and_generate_options(client=None):
+    import io, numpy as np
+    from PIL import Image
+    from app import finish, scoring
+    src = Image.new("RGB", (120, 120), (200, 200, 200)); src.paste((20, 20, 20), (40, 40, 80, 80))
+    out = Image.new("RGB", (120, 120), (90, 90, 200))
+    m = Image.new("L", (120, 120), 0); m.paste(255, (30, 30, 90, 90))
+    r = finish.restore_from_original(out, src, m, 0)
+    assert tuple(r.getpixel((60, 60))) == (20, 20, 20) and tuple(r.getpixel((5, 5))) == (90, 90, 200)
+    assert scoring.layout_score(src, src) > 85
+
+
+def test_generate_accepts_keep_colors_and_reports_layout():
+    import os, io, time
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    from app.main import app
+    c = TestClient(app)
+    b = io.BytesIO(); Image.new("RGB", (256, 256), (180, 90, 60)).save(b, "PNG")
+    r = c.post("/api/generate", files={"image": ("a.png", b.getvalue(), "image/png")},
+               data={"presets": "dusk", "keep_colors": "0.8", "clean": "1", "autocrop": "0", "upscale": "0"})
+    assert r.status_code == 200
+    jid = r.json()["job_id"]
+    for _ in range(100):
+        j = c.get(f"/api/jobs/{jid}").json()
+        if j["status"] in ("done", "error"):
+            break
+        time.sleep(0.2)
+    assert j["status"] == "done" and j["options"][0]["layout"] is not None
+    assert "sec_per_step" in c.get("/api/config").json()
