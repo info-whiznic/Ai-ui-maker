@@ -10,6 +10,16 @@ NEGATIVE = ("lowres, blurry, cartoon, sketch, 3d software screenshot, wireframe,
             "watermark, oversaturated, deformed")
 
 PRESETS = {
+    "reference": {
+        "label": "Match reference (Moliya look)",
+        "prompt": "three storey house facade at dusk, clear deep blue evening sky, tall green trees on both sides, "
+                  "beige sand plaster walls, large glass arched windows with thin black frames, "
+                  "warm glowing LED outline around the arches, wood soffit under balcony with downlights, "
+                  "glass balcony railing with hanging green creeper plants, laser-cut metal jaali gate, "
+                  "plants at entrance, wet road reflections",
+        "negative": "all walls wooden, wood panel walls, solid wooden windows, dark night, brown monochrome, "
+                    "interior, close-up",
+    },
     "dusk": {
         "label": "Warm dusk",
         "prompt": "blue hour dusk sky, warm LED cove lights and wall washers glowing, "
@@ -35,4 +45,181 @@ PRESETS = {
         "prompt": "overcast soft light, muted sky, even illumination, calm mood, "
                   "fresh greenery, damp street",
     },
+}
+
+
+# ---------- Custom materials / colours ----------
+COLOR_NAMES = {
+    "#9caf88": "sage green", "#f2e6d0": "warm cream", "#c25b3a": "burnt terracotta", "#2b3a55": "deep navy",
+    "#f5deb3": "light beige", "#d2a679": "sandy beige", "#c8956d": "warm terracotta beige",
+    "#a0522d": "terracotta brown", "#8b5a2b": "chocolate brown", "#ffffff": "pure white",
+    "#e8e4dc": "off-white cream", "#9e9e9e": "mid grey", "#4a4a4a": "charcoal grey",
+    "#111111": "matte black", "#6b8e23": "olive green", "#2e5d4b": "deep green",
+    "#1f3a5f": "navy blue", "#7aa5c8": "sky blue", "#b22222": "brick red",
+    "#d4a017": "mustard yellow", "#c9a66b": "champagne gold", "#d98880": "dusty pink",
+}
+
+TEXTURES = {
+    "smooth plaster": "smooth painted plaster",
+    "rough plaster": "rough sand-textured plaster",
+    "travertine": "travertine stone cladding",
+    "natural stone": "natural stone cladding",
+    "brick": "exposed brick",
+    "concrete": "exposed board-formed concrete",
+    "wood": "vertical wooden cladding",
+    "marble": "polished marble",
+}
+
+EXTRAS = {
+    "car": "a modern SUV parked on the street",
+    "people": "a few people walking",
+    "plants": "extra lush climbing plants on the facade",
+    "swing": "a round hanging swing chair on the terrace",
+    "lights": "extra warm wall lights and uplights",
+    "flowers": "colourful flowering plants in the planters",
+    "birds": "birds in the sky",
+}
+
+
+def _hex_to_rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def color_name(hex_code: str) -> str:
+    """Nearest named colour so the prompt stays readable for the model."""
+    try:
+        r, g, b = _hex_to_rgb(hex_code)
+    except Exception:
+        return hex_code
+    best = min(COLOR_NAMES, key=lambda k: sum((a - c) ** 2 for a, c in zip(_hex_to_rgb(k), (r, g, b))))
+    return COLOR_NAMES[best]
+
+
+def build_custom(c: dict) -> str:
+    """c example: {"walls": {"color": "#d2a679", "texture": "rough plaster"},
+                   "ceiling": {"material": "wood"}, "frames": {"color": "#111111"},
+                   "railing": "glass", "gate": {"color": "#4a4a4a", "texture": "wood"},
+                   "ground": "wet asphalt", "extras": ["car", "plants"]}"""
+    parts = []
+
+    def surf(label, d):
+        if not d:
+            return
+        if isinstance(d, str):
+            parts.append(f"{label} {d}")
+            return
+        bits = []
+        if d.get("color"):
+            bits.append(color_name(d["color"]))
+        if d.get("texture"):
+            bits.append(TEXTURES.get(d["texture"], d["texture"]))
+        if d.get("material"):
+            bits.append(d["material"])
+        if bits:
+            parts.append(f"{label} {' '.join(bits)}")
+
+    surf("main facade walls in", c.get("walls"))
+    surf("underside of the balcony slab and soffit in", c.get("ceiling"))
+    surf("window and door frames in", c.get("frames"))
+    surf("balcony railing made of", c.get("railing"))
+    surf("main gate in", c.get("gate"))
+    surf("ground and road surface:", c.get("ground"))
+    surf("side compound wall in", c.get("compound"))
+    for e in c.get("extras", []):
+        if e in EXTRAS:
+            parts.append(EXTRAS[e])
+    return ", ".join(parts)
+
+
+# ---------- Colour combinations: one pick changes several parts together ----------
+# Same shape as the Customize panel's JSON, so manual picks can override any part.
+COMBOS = {
+    "beige_black": {"label": "Warm beige + black + wood", "swatch": ["#d2a679", "#111111", "#8b5a2b", "#4a4a4a"],
+                    "walls": {"color": "#d2a679", "texture": "rough plaster"}, "ceiling": {"material": "warm wooden slats"},
+                    "frames": {"color": "#111111"}, "gate": {"color": "#4a4a4a"}, "compound": {"color": "#e8e4dc"}},
+    "white_charcoal": {"label": "Modern white + charcoal", "swatch": ["#ffffff", "#4a4a4a", "#8b5a2b", "#111111"],
+                       "walls": {"color": "#ffffff", "texture": "smooth plaster"}, "ceiling": {"material": "warm wooden slats"},
+                       "frames": {"color": "#4a4a4a"}, "gate": {"color": "#111111"}, "compound": {"color": "#9e9e9e"}},
+    "terracotta_cream": {"label": "Terracotta + cream", "swatch": ["#c25b3a", "#f2e6d0", "#2b3a55", "#8b5a2b"],
+                         "walls": {"color": "#c25b3a", "texture": "rough plaster"}, "ceiling": {"color": "#f2e6d0"},
+                         "frames": {"color": "#2b3a55"}, "gate": {"color": "#8b5a2b"}, "compound": {"color": "#f2e6d0"}},
+    "sage_cream": {"label": "Sage green + cream", "swatch": ["#9caf88", "#f2e6d0", "#111111", "#c9a66b"],
+                   "walls": {"color": "#9caf88", "texture": "smooth plaster"}, "ceiling": {"material": "light wooden slats"},
+                   "frames": {"color": "#111111"}, "gate": {"color": "#c9a66b"}, "compound": {"color": "#f2e6d0"}},
+    "concrete_wood": {"label": "Grey concrete + wood", "swatch": ["#9e9e9e", "#8b5a2b", "#111111", "#4a4a4a"],
+                      "walls": {"color": "#9e9e9e", "texture": "concrete"}, "ceiling": {"material": "dark wooden slats"},
+                      "frames": {"color": "#111111"}, "gate": {"texture": "wood"}, "compound": {"color": "#4a4a4a"}},
+    "gold_navy": {"label": "Champagne + navy", "swatch": ["#c9a66b", "#2b3a55", "#f2e6d0", "#d4a017"],
+                  "walls": {"color": "#c9a66b", "texture": "travertine"}, "ceiling": {"color": "#f2e6d0"},
+                  "frames": {"color": "#2b3a55"}, "gate": {"color": "#2b3a55"}, "compound": {"color": "#c9a66b"}},
+}
+
+
+def merge_custom(combo: dict, user: dict) -> dict:
+    """Combo gives the defaults; anything the user set in the Customize panel wins (part by part)."""
+    out = {k: dict(v) if isinstance(v, dict) else v for k, v in combo.items() if k not in ("label", "swatch")}
+    for k, v in user.items():
+        if k == "extras":
+            continue
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = {**{kk: vv for kk, vv in out[k].items() if kk not in v}, **v}
+        else:
+            out[k] = v
+    out["extras"] = user.get("extras", [])
+    return out
+
+
+# ---------- Objects (added with inpainting into a painted area) ----------
+OBJECTS = {
+    "swing": {"label": "Hanging swing", "styles": {
+        "Round cane egg swing": "a round woven cane hanging egg swing chair with a soft cushion, hanging from a chain",
+        "Wooden jhula bench": "a traditional wooden jhula bench swing hanging on chains with cushions",
+        "Modern metal ring swing": "a modern black metal ring hanging swing chair with a white cushion"}},
+    "seating": {"label": "Balcony seating", "styles": {
+        "Two lounge chairs + side table": "two modern outdoor lounge chairs with a small round side table",
+        "Compact sofa set": "a compact outdoor sofa with cushions and a coffee table",
+        "Wicker chairs": "two wicker armchairs with cushions"}},
+    "planters": {"label": "Plants & planters", "styles": {
+        "Tall potted plants": "tall green potted plants in modern planters",
+        "Hanging creeper planter": "a planter box with lush hanging green creepers",
+        "Flowering plants": "colourful flowering plants in pots"}},
+    "table": {"label": "Table & chairs", "styles": {
+        "Bistro set": "a small round bistro table with two chairs",
+        "Dining set": "an outdoor dining table with four chairs"}},
+    "lighting": {"label": "Lights", "styles": {
+        "Hanging lanterns": "warm glowing hanging lanterns",
+        "String lights": "warm string lights",
+        "Floor lamp": "a modern outdoor floor lamp with warm light"}},
+    "decor": {"label": "Decor", "styles": {
+        "Large decorative vase": "a large decorative ceramic vase",
+        "Abstract sculpture": "a modern abstract sculpture",
+        "Wall art panel": "a decorative wall art panel"}},
+    "car": {"label": "Car (street / porch)", "styles": {
+        "White SUV": "a modern white SUV car", "Black sedan": "a black sedan car", "Silver hatchback": "a silver hatchback car"}},
+    "custom": {"label": "Custom (describe it)", "styles": {"As described below": ""}},
+}
+
+OBJECT_NEGATIVE = ("empty space, nothing, blank, distorted, deformed, blurry, floating, cartoon, sketch, extra limbs, text, watermark, "
+                   "mismatched lighting, low quality, duplicate objects")
+
+
+def object_prompt(obj: str, style: str, color: str = "", extra: str = "") -> str:
+    o = OBJECTS.get(obj, OBJECTS["custom"])
+    phrase = o["styles"].get(style) or next(iter(o["styles"].values()), "")
+    if color:
+        phrase = f"{color_name(color)} coloured {phrase}" if phrase else color_name(color)
+    parts = [phrase, extra.strip()]
+    base = ", ".join(p for p in parts if p)
+    return f"a photo of {base}, clearly visible, realistic, matching the scene lighting, high detail"
+
+
+# Lighting / environment hints per style, for setting up the final render in V-Ray, Lumion, D5, Enscape...
+LIGHTING = {
+    "reference": "Blue-hour sky (sun ~3-6 degrees below the horizon), warm 2700-3000K accent lights: LED outline on the arches, soffit downlights, wall sconces; wet reflective road; trees both sides.",
+    "dusk": "Blue-hour HDRI / physical sky at dusk, warm 2700-3000K facade and soffit lights, wet reflective road.",
+    "day": "Clear daylight sky, sun ~40-55 degrees, soft cloud HDRI, neutral 5500-6500K, crisp shadows.",
+    "night": "Night sky, no sun; warm 2700K architectural lighting, spotlights on facade, glowing windows, wet street reflections.",
+    "golden": "Golden-hour sun ~5-10 degrees above the horizon, 3500-4500K, long soft shadows, orange-pink sky.",
+    "overcast": "Overcast sky dome, soft even light 6000-7000K, low contrast, damp ground.",
 }

@@ -6,6 +6,22 @@ with **Stable Diffusion + ControlNet** (canny edges and/or depth keep the geomet
 ## Features
 - **AI gives options**: one render per selected style preset (dusk / day / night / golden hour / overcast), with optional multiple variations each.
 - **You can change things**: add your own prompt edits, tune structure strength, steps, guidance, control type.
+- **Customize**: pick colour + texture for walls, soffit, frames, gate, side wall; railing and ground type; extras (car, people, plants, swing…). API: `custom` JSON field.
+- **Reference image**: upload a photo of a real material (stone, wood, plaster); IP-Adapter copies its look, ControlNet keeps the geometry. Strength slider 0-1.
+- **Regions**: paint up to 3 areas on your image (brush or rectangle) and give each its own reference photo and strength, e.g. stone on the front wall, wood on the gate. Uses IP-Adapter attention masks; overrides the single global reference. API: `ref_N` + `mask_N` (white = area) + `scale_N`, N=1..3.
+- **Live tracking**: renders run as background jobs with a progress bar, step count, ETA, queue position, live results and Cancel. A History strip keeps the last 50 renders (view them, or "Apply settings" to restore). API: `POST /api/generate` -> `job_id`, `GET /api/jobs/{id}`, `POST /api/jobs/{id}/cancel`, `GET /api/history`.
+- **Match score** under every result (`app/scoring.py`):
+  - *Structure %*: Canny edges of your model vs the output, F1 with a 2px tolerance, measured only around the building. ~100 = identical layout, 55-70 = good render, under 35 = geometry drifted. (Self = 100, good render = 63, a different building = 24, noise = 4.)
+  - *Color %*: dominant-colour (Lab) distance between the output and your reference photo (inside each painted region when regions are used). Shows n/a when no reference is given. dE 0 = 100%, dE 50+ = 0%.
+  Scores are relative guides for comparing options, not a pixel-exact "match percentage".
+- **Depth map**: Canny + Depth together hold the 3D layout (balcony overhang, recessed ground floor). Both maps are shown in the UI after a render. See `examples/depth_map.png`.
+- **Upscale 2x** (on by default): Swin2SR super-resolution, tiled so big images fit in memory; left = plain enlargement, right = upscaled: `examples/upscale_before_after.png`. Change the model with `SR_MODEL`.
+- **Colour combinations**: 6 palettes (warm beige + black + wood, modern white + charcoal, terracotta + cream, sage + cream, grey concrete + wood, champagne + navy). Tick several and the AI makes one option per combo, with the same seed so only the palette changes (`examples/color_combinations_same_seed.png`). Anything you set in Customize (e.g. a texture) overrides that part of the combo. API: `combos=beige_black,white_charcoal`.
+- **Objects (inpainting)**: click *Edit objects* on a result, choose an object (swing, seating, planters, table, lights, decor, car, or custom text) and style, paint where it goes, press *Add object*. Only the painted area is redrawn (crop around the mask, inpaint at the model's native size, feathered blend-back), so the rest of the render stays untouched. Results appear under "Object edits" and can be edited again. API: `POST /api/inpaint` (`source`, `mask`, `obj`, `style`, `color`, `extra`).
+  **Tested limitation:** with SD 1.5 inpainting on CPU the model did *not* draw a swing in 3 attempts (456px and 712px renders, long and short prompts, guidance 7.5-9.5); it extended the background texture instead (`examples/object_inpaint_swing_*_before_after.png`). The blending itself is clean. Expect better results from SDXL inpainting on a GPU at 1024px, larger painted areas, or compositing a real photo of the object and only harmonising it.
+- **Object photo placement (reliable)**: in the Objects panel choose *Use my object photo*, upload a photo of the real swing/sofa/etc. (transparent PNG, or a plain background that is cut out automatically), paint the spot, pick an anchor (stands on floor / hangs from above / centre). The app scales it to the painted box, matches colours to the scene, adds a shadow, and optionally runs a light AI pass to blend the lighting. The object is guaranteed to appear, unlike pure AI drawing. API: `POST /api/place_object`.
+- **Spec export**: the *Spec* button on a result downloads a Markdown brief (palette with names and hex, materials per part, lighting setup hints, extras, AI settings, scores, prompt) to recreate the look in V-Ray / Lumion / D5. API: `GET /api/export/{job_id}/{index}`.
+- **Jobs survive restarts**: finished jobs are served from `outputs/history.json` after a server restart (running/queued jobs are still lost).
 - **Refine**: click "Refine this" on an option to lock its seed, edit the prompt, and re-render the same composition.
 
 ## Run
@@ -14,7 +30,47 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload            # needs an NVIDIA GPU (8GB+ recommended)
 MOCK=1 uvicorn app.main:app --reload     # UI/flow test, no GPU or model download
 ```
-Open http://localhost:8000. Env vars: `BASE_MODEL`, `CANNY_MODEL`, `DEPTH_MODEL` (default SD 1.5 Realistic Vision + ControlNet 1.1).
+Open http://localhost:8000. 
+## Free GPU (Google Colab)
+Open `colab_notebook.ipynb` in Colab ([open from GitHub](https://colab.research.google.com/github/info-whiznic/Ai-ui-maker/blob/claude/epic-ptolemy-x10bf4/colab_notebook.ipynb); a private repo can't be opened this way, so upload the file instead). Set the runtime to **T4 GPU**, choose the engine in cell 4, then **Run all**. The last cell prints a public `trycloudflare.com` link to the app.
+Private repo: add a Colab secret `GITHUB_TOKEN`. Optional `HF_TOKEN` avoids download rate limits. Kaggle works the same way (enable GPU + Internet).
+`DEFAULT_ENGINE=sd15|sdxl` sets the engine the UI starts on.
+
+## Engines (pick in the UI)
+| Engine | Models | VRAM | Size |
+|---|---|---|---|
+| `sd15` | Realistic Vision 5.1 + ControlNet 1.1 canny/depth | 6-8GB | 768px |
+| `sdxl` (default) | RealVisXL 4.0 + diffusers SDXL ControlNet canny/depth + fp16-fix VAE | 12GB+ | 1024px |
+
+Override with env vars: `BASE_MODEL`, `CANNY_MODEL`, `DEPTH_MODEL` (SD1.5) and `SDXL_BASE_MODEL`, `SDXL_CANNY_MODEL`, `SDXL_DEPTH_MODEL`, `SDXL_VAE`.
+Tip for SDXL: use Canny + Depth together and structure strength ~0.8-1.0.
 
 ## Layout
 `app/pipeline.py` ControlNet pipeline · `app/presets.py` styles/prompts · `app/main.py` API · `static/index.html` UI
+
+## Example (real render, SD 1.5 + Canny + style reference, CPU, 640px, 20 steps, ~2.5 min)
+Input (auto-cropped) | Canny edges used by ControlNet | Output with the "Match reference (Moliya look)" preset
+
+<img src="examples/input_cropped.png" width="220"> <img src="examples/canny_edges.png" width="220"> <img src="examples/output_reference_preset_sd15_cpu.png" width="220">
+
+Closer results: use SDXL on a GPU, Canny + Depth, a reference render as the style reference (strength ~0.5), and add the jaali gate / name plate in an editor afterwards.
+
+![Match scores](examples/match_scores_screenshot.png)
+
+## Tested tips (SD 1.5, CPU, same model/seed/prompt; scores vs your reference render)
+| Setup | Structure | Color | Result |
+|---|---|---|---|
+| One global style reference | 63 | 85 | Best overall balance |
+| Regions: gate + sky/trees + window-facade crop, 640px | 56 | 78 | Closer trees, sky and gate; walls turn pale grey |
+| Regions: gate + sky/trees only, 896px | 57 | 68 | Crisp geometry, good sky/trees, but the gate's jaali pattern spreads over the whole facade (see `examples/gate_sky_regions_896px.png`) |
+| Same, with 3 leak fixes (gate 0.4, tight jaali crop, pattern negatives) | 50 | 68 | Pattern leak gone, clean walls, good sky/trees; but walls stay pale cream-green (not beige) and the gate loses its jaali detail (`examples/gate_sky_regions_896px_fixed.png`) |
+| Gate 0.6 + tight jaali crop + beige-combo wording in the prompt, 896px | 56 | 78 | Best region result: no leak, sand-textured cream plaster walls, crisp geometry; gate jaali still faint, walls cream not warm beige (`examples/gate_sky_regions_896px_gate06_beige.png`) |
+| Regions + plaster wall region 0.75 | 60 | 81 | Speckled stone walls |
+| Regions + plaster wall region 0.35 | 56 | 79 | Green mosaic walls: **don't use a wall region**, set wall colour/texture with the Customize panel instead |
+
+
+## Tests
+```bash
+pip install pytest httpx
+pytest -q tests        # mock mode, no GPU needed (15 tests: presets, scoring, depth regression, compositing, inpaint/place/export/history APIs)
+```

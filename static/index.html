@@ -14,15 +14,59 @@ button.sec{background:#2b2f38;color:#e8e8ea;margin-top:6px;width:auto;padding:6p
 figure{margin:0;background:#1c1f25;border:1px solid #2b2f38;border-radius:12px;overflow:hidden}figure img{width:100%;display:block}
 figcaption{padding:10px;font-size:13px;color:#9aa0ac}figcaption b{color:#e8e8ea}.in{max-width:360px;margin-bottom:16px}
 .badge{background:#3a2d12;color:#e0a458;border-radius:6px;padding:2px 8px;font-size:12px}#status{margin:10px 0;color:#9aa0ac}
+details{margin-top:12px;background:#12141a;border:1px solid #333845;border-radius:8px;padding:8px 10px}summary{cursor:pointer;font-weight:600;color:#e0a458}
+.cg{display:grid;grid-template-columns:70px 44px 1fr;gap:6px;align-items:center;margin-top:8px;font-size:13px}.cg input[type=color]{width:44px;height:30px;padding:0;border:0;background:none}
+.cg input[type=checkbox]{margin:0}.cg select{padding:5px}
+.slot{display:grid;grid-template-columns:auto 1fr;gap:6px;align-items:center;margin-top:8px;padding:6px;border-radius:8px;border:2px solid transparent;background:#1c1f25}
+.slot.act{border-color:var(--c)}.slot .dot{width:14px;height:14px;border-radius:50%;background:var(--c)}.slot input[type=file]{font-size:11px}
+#ed{margin-bottom:16px;max-width:760px}#cv{width:100%;display:block;border-radius:10px;cursor:crosshair;touch-action:none;background:#000}.tools{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}
+.tools button{margin:0;width:auto}.tools .on{outline:2px solid #e0a458}
+#prog{position:sticky;top:0;z-index:5;background:#1c1f25;border:1px solid #2b2f38;border-radius:12px;padding:12px;margin-bottom:14px}
+.bar{height:10px;background:#12141a;border-radius:99px;overflow:hidden;margin:8px 0}.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#e0a458,#f2c77d);transition:width .3s}
+#prog .meta{display:flex;justify-content:space-between;font-size:13px;color:#9aa0ac;gap:8px;flex-wrap:wrap}#prog b{color:#e8e8ea}
+#hist{display:flex;gap:10px;overflow-x:auto;padding:4px 0 10px}.h{flex:0 0 150px;background:#1c1f25;border:1px solid #2b2f38;border-radius:10px;padding:6px;font-size:11px;color:#9aa0ac}
+.h img{width:100%;border-radius:6px;display:block;margin-bottom:4px}.h button{margin:4px 2px 0 0;width:auto;padding:3px 7px;font-size:11px}
+h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
+.sc{display:flex;gap:8px;margin:6px 0 2px}.sc div{flex:1;background:#12141a;border-radius:8px;padding:6px 8px}.sc small{display:block;color:#9aa0ac;font-size:10px;text-transform:uppercase;letter-spacing:.05em}
+.sc b{font-size:18px}.sc i{display:block;height:4px;border-radius:9px;background:#2b2f38;margin-top:4px;overflow:hidden}.sc i u{display:block;height:100%}
+.maps{display:flex;gap:10px;margin:0 0 14px}.maps figure{width:150px}.maps figcaption{padding:5px 8px;font-size:11px}
+.cmb label{display:flex;align-items:center;gap:6px}.sw{display:inline-flex;gap:2px}.sw i{width:11px;height:11px;border-radius:3px;border:1px solid #0006;display:inline-block}
+.cg input[type=color]:not([data-on]){opacity:.35}
+.cmbrow{font-size:12px;color:#9aa0ac;margin-top:3px}
 </style></head><body>
 <aside>
 <h1>AI Facade Render Maker <span id="mock" class="badge" hidden>MOCK</span></h1>
 <label>1 · Input (3D model screenshot)</label><input type="file" id="file" accept="image/*">
 <label>2 · Your changes (prompt)</label>
 <textarea id="prompt" placeholder="e.g. beige plaster, wooden soffit ceiling, hanging swing on terrace, name plate 'Moliya Family'"></textarea>
+<label>Colour combinations <span style="text-transform:none;color:#6b7280">(AI proposes one option per combo; your Customize picks below override them)</span></label><div class="chips cmb" id="combos"></div>
+<details open><summary>Customize colours &amp; materials</summary>
+<div id="parts"></div><label>Extras</label><div class="chips" id="extras"></div></details>
+<details><summary>Reference image (copy an exact material)</summary>
+<p style="font-size:12px;color:#9aa0ac;margin:8px 0">Upload a close-up photo of the stone, wood, plaster or tile you want. Tight crops of just the material work best.</p>
+<input type="file" id="ref" accept="image/*"><img id="refprev" style="width:100%;margin-top:8px;border-radius:8px" hidden>
+<label>Reference strength <span id="rsv">0.6</span></label><input type="range" id="rs" min="0.1" max="1" step=".05" value=".6" style="width:100%">
+<label><input type=checkbox id="useref" checked style="width:auto"> use reference</label></details>
+<details id="regd"><summary>Regions: separate reference per area</summary>
+<p style="font-size:12px;color:#9aa0ac;margin:8px 0">Pick a slot, upload its material photo, then paint the area on the image (right). Up to 3 areas. Overrides the single reference above.</p>
+<div id="slots"></div></details>
+<details id="objd"><summary>Objects: add a swing, seating, plants… (inpainting)</summary>
+<p style="font-size:12px;color:#9aa0ac;margin:8px 0">1) Click <b>Edit objects</b> on a result. 2) Pick the object and style. 3) Paint where it should go (slightly larger than the object). 4) Press Add object. Only the painted area is redrawn.</p>
+<label>Mode</label><select id="o_mode" onchange="omode()"><option value="ai">AI draws the object</option><option value="photo">Use my object photo (reliable)</option></select>
+<div id="o_photo" hidden><label>Object photo</label><input type=file id="o_file" accept="image/*"><p style="font-size:11px;color:#9aa0ac;margin:4px 0">PNG with transparent background is best; a photo on a plain background is cut out automatically.</p>
+<label>Anchor</label><select id="o_anchor"><option value="bottom">Stands on the floor</option><option value="top">Hangs from above (swing)</option><option value="center">Centre</option></select>
+<label><input type=checkbox id="o_shadow" checked style="width:auto"> Add shadow</label><label><input type=checkbox id="o_harm" checked style="width:auto"> AI-blend lighting (slower)</label></div>
+<div id="o_aiopts"><label>Object</label><select id="o_obj"></select><label>Style</label><select id="o_style"></select>
+<label><input type=checkbox id="o_usecol" style="width:auto"> Colour</label><input type=color id="o_col" value="#d2a679">
+<label>Extra description</label><input type=text id="o_extra" placeholder="e.g. with a mustard cushion">
+</div><div class="row"><div><label>Variations</label><input type=number id="o_var" value="2" min="1" max="4"></div><div><label>Strength <span id="o_sv">0.99</span></label><input type=range id="o_str" min=".6" max="1" step=".01" value=".99" style="width:100%" oninput="$('o_sv').textContent=this.value"></div></div>
+<button id="o_go" onclick="addObject()">Add object</button></details>
 <label>3 · Options the AI should propose</label><div class="chips" id="presets"></div>
 <div class="row"><div><label>Variations / option</label><input type="number" id="per" value="1" min="1" max="4"></div>
 <div><label>Seed (-1 random)</label><input type="number" id="seed" value="-1"></div></div>
+<label><input type=checkbox id="upscale" checked style="width:auto"> Upscale 2× (sharper, slower)</label>
+<label><input type=checkbox id="autocrop" checked style="width:auto"> Auto-crop to building (portrait)</label>
+<label>Engine</label><select id="engine"></select>
 <label>Control type</label><select id="modes"><option value="canny">Canny edges (sharp geometry)</option><option value="depth">Depth (softer, more freedom)</option><option value="canny,depth">Canny + Depth (best fidelity)</option></select>
 <div class="row"><div><label>Steps</label><input type="number" id="steps" value="28"></div><div><label>Guidance</label><input type="number" id="guid" value="7.5" step=".5"></div></div>
 <label>Structure strength <span id="csv">1.0</span></label><input type="range" id="cs" min="0.3" max="1.5" step=".05" value="1" style="width:100%">
@@ -30,26 +74,138 @@ figcaption{padding:10px;font-size:13px;color:#9aa0ac}figcaption b{color:#e8e8ea}
 <button id="go">Generate options</button>
 </aside>
 <main><div id="status">Upload a screenshot and press Generate.</div>
-<div id="input"></div><div class="pair" id="out"></div></main>
+<div id="prog" hidden><div class="meta"><span id="pstage"><b>Waiting…</b></span><span id="ppct"></span></div>
+<div class="bar"><i id="pbar"></i></div><div class="meta"><span id="peta"></span><span id="pcount"></span><button class="sec" id="pcancel" onclick="cancelJob()">Cancel</button></div></div>
+<div id="objed" hidden><div class="tools"><b style="font-size:13px">Objects editor</b>
+<button class="sec on" id="ob" onclick="otool='brush';otl()">Brush</button><button class="sec" id="orc" onclick="otool='rect';otl()">Rectangle</button><button class="sec" id="oe" onclick="otool='erase';otl()">Erase</button>
+<span style="font-size:12px;color:#9aa0ac">Size</span><input type="range" id="obs" min="5" max="120" value="40" style="width:110px">
+<button class="sec" onclick="oclear()">Clear</button><button class="sec" onclick="$('objed').hidden=true">Close</button></div>
+<canvas id="oc" style="width:100%;display:block;border-radius:10px;cursor:crosshair;touch-action:none;background:#000;max-width:760px"></canvas></div>
+<div id="ed" hidden><div class="tools">
+<button class="sec on" id="tb" onclick="tool='brush';tl()">Brush</button><button class="sec" id="tr" onclick="tool='rect';tl()">Rectangle</button><button class="sec" id="te" onclick="tool='erase';tl()">Erase</button>
+<span style="font-size:12px;color:#9aa0ac">Size</span><input type="range" id="bs" min="5" max="120" value="40" style="width:110px">
+<button class="sec" onclick="clearSlot()">Clear area</button></div><canvas id="cv"></canvas>
+<div style="font-size:12px;color:#9aa0ac;margin-top:4px">Painting for: <b id="curslot"></b></div></div>
+<div id="input"></div><div class="maps" id="maps"></div>
+<div class="pair" id="out"></div>
+<div id="out2h" hidden><h2>Object edits</h2></div><div class="pair" id="out2"></div>
+<h2>History</h2><div id="hist"><span style="font-size:12px">No renders yet.</span></div></main>
 <script>
 const $=id=>document.getElementById(id);let sourceId="";
-fetch('/api/config').then(r=>r.json()).then(c=>{$('mock').hidden=!c.mock;$('neg').value=c.negative;
+fetch('/api/config').then(r=>r.json()).then(c=>{$('mock').hidden=!c.mock;$('neg').value=c.negative;window.ENG=c.engines;buildParts(c);window.COMBOS=c.combos;fillObj(c);$('combos').innerHTML=Object.entries(c.combos).map(([k,v])=>`<label><input type=checkbox value=${k}><span class=sw>${v.swatch.map(h=>`<i style="background:${h}"></i>`).join('')}</span>${v.label}</label>`).join('');
+ $('engine').innerHTML=Object.entries(c.engines).map(([k,v])=>`<option value=${k}>${v.label}</option>`).join('');$('engine').value=c.default_engine||'sdxl';setEng();
  $('presets').innerHTML=Object.entries(c.presets).map(([k,v],i)=>`<label><input type=checkbox value=${k} ${i<3?'checked':''}>${v}</label>`).join('')});
+function setEng(){const e=ENG[$('engine').value];$('steps').value=e.steps;$('guid').value=e.guidance}
+$('engine').onchange=setEng;
+const PARTS=[['walls','Walls',1,1],['ceiling','Soffit',1,1],['frames','Frames',1,0],['gate','Gate',1,1],['compound','Side wall',1,1]];
+function buildParts(c){$('parts').innerHTML=PARTS.map(([k,l,col,tex])=>`<div class=cg><span>${l}</span>
+ <span>${col?`<input type=color id=c_${k} value="#d2a679" oninput="this.dataset.on=1">`:''}</span>
+ <select id=t_${k}><option value="">keep as model</option>${tex?c.textures.map(t=>`<option>${t}</option>`).join(''):''}</select></div>`).join('')
+ +`<div class=cg><span>Railing</span><span></span><select id=r_rail><option value="">keep</option><option>frameless glass</option><option>black steel</option><option>wooden slats</option></select></div>
+ <div class=cg><span>Ground</span><span></span><select id=r_ground><option value="">keep</option><option>wet reflective asphalt</option><option>dry concrete road</option><option>paved stone</option></select></div>`;
+ $('extras').innerHTML=Object.entries(c.extras).map(([k])=>`<label><input type=checkbox value=${k}>${k}</label>`).join('')}
+function customJSON(){const o={};PARTS.forEach(([k,,col,tex])=>{const c=$('c_'+k),t=$('t_'+k).value;const d={};
+ if(c&&c.dataset.on)d.color=c.value;if(t)tex?d.texture=t:d.material=t;if(Object.keys(d).length)o[k]=d});
+ if($('r_rail').value)o.railing=$('r_rail').value;if($('r_ground').value)o.ground=$('r_ground').value;
+ o.extras=[...document.querySelectorAll('#extras input:checked')].map(i=>i.value);return JSON.stringify(o)}
+$('rs').oninput=e=>$('rsv').textContent=e.target.value;
+let refId=false;$('ref').onchange=()=>{refId=false;const f=$('ref').files[0];if(f){$('refprev').src=URL.createObjectURL(f);$('refprev').hidden=false}};
+
+const COLS=['#ff5d5d','#4cd964','#4aa3ff'],NAMES=['Area 1','Area 2','Area 3'];let act=0,tool='brush',bgImg=null;
+const paint=[0,1,2].map(()=>document.createElement('canvas'));
+$('slots').innerHTML=[0,1,2].map(i=>`<div class="slot" id="s${i}" style="--c:${COLS[i]}" onclick="selSlot(${i})"><span><span class=dot></span> <b>${NAMES[i]}</b></span>
+ <input type=file accept="image/*" id="rf${i}"><span></span><span style="font-size:12px">strength <b id=sv${i}>0.7</b><input type=range id=sc${i} min=.1 max=1 step=.05 value=.7 style="width:100%" oninput="$('sv${i}').textContent=this.value"></span></div>`).join('');
+function tl(){['b','r','e'].forEach(k=>$('t'+k).classList.remove('on'));$({brush:'tb',rect:'tr',erase:'te'}[tool]).classList.add('on')}
+function selSlot(i){act=i;[0,1,2].forEach(j=>$('s'+j).classList.toggle('act',j==i));$('curslot').textContent=NAMES[i];$('curslot').style.color=COLS[i];redraw()}
+function clearSlot(){const p=paint[act];p.getContext('2d').clearRect(0,0,p.width,p.height);redraw()}
+function redraw(){const cv=$('cv'),c=cv.getContext('2d');if(!bgImg)return;c.clearRect(0,0,cv.width,cv.height);c.drawImage(bgImg,0,0,cv.width,cv.height);
+ paint.forEach((p,i)=>{const t=document.createElement('canvas');t.width=p.width;t.height=p.height;const x=t.getContext('2d');x.drawImage(p,0,0);x.globalCompositeOperation='source-in';x.fillStyle=COLS[i];x.fillRect(0,0,t.width,t.height);c.globalAlpha=.5;c.drawImage(t,0,0);c.globalAlpha=1})}
+function loadBg(file){const im=new Image();im.onload=()=>{bgImg=im;const w=im.naturalWidth,h=im.naturalHeight;$('cv').width=w;$('cv').height=h;paint.forEach(p=>{p.width=w;p.height=h});$('ed').hidden=false;selSlot(act)};im.src=URL.createObjectURL(file)}
+let drawing=false,start=null,snap=null;
+function pos(e){const r=$('cv').getBoundingClientRect();return[(e.clientX-r.left)*$('cv').width/r.width,(e.clientY-r.top)*$('cv').height/r.height]}
+function stroke(a,b){const x=paint[act].getContext('2d');const sz=$('bs').value*$('cv').width/1000;x.lineCap=x.lineJoin='round';x.lineWidth=sz;
+ x.globalCompositeOperation=tool=='erase'?'destination-out':'source-over';x.strokeStyle='#fff';x.beginPath();x.moveTo(a[0],a[1]);x.lineTo(b[0],b[1]);x.stroke()}
+$('cv').onpointerdown=e=>{e.target.setPointerCapture(e.pointerId);drawing=true;start=pos(e);if(tool=='rect'){snap=document.createElement('canvas');snap.width=paint[act].width;snap.height=paint[act].height;snap.getContext('2d').drawImage(paint[act],0,0)}else{stroke(start,start);redraw()}};
+$('cv').onpointermove=e=>{if(!drawing)return;const p=pos(e);if(tool=='rect'){const x=paint[act].getContext('2d');x.globalCompositeOperation='source-over';x.clearRect(0,0,x.canvas.width,x.canvas.height);x.drawImage(snap,0,0);x.fillStyle='#fff';x.fillRect(start[0],start[1],p[0]-start[0],p[1]-start[1])}else{stroke(start,p);start=p}redraw()};
+$('cv').onpointerup=()=>{drawing=false};
+function maskBlob(i){return new Promise(res=>{const p=paint[i],t=document.createElement('canvas');t.width=p.width;t.height=p.height;const x=t.getContext('2d');x.fillStyle='#000';x.fillRect(0,0,t.width,t.height);x.drawImage(p,0,0);t.toBlob(res,'image/png')})}
+async function addRegions(fd){for(let i=0;i<3;i++){const f=$('rf'+i).files[0];if(!f||!bgImg)continue;fd.append('ref_'+(i+1),f);fd.append('mask_'+(i+1),await maskBlob(i),'mask.png');fd.append('scale_'+(i+1),$('sc'+i).value)}}
+
+let ocv,octx,opaint,oimg=null,osrc='',otool='brush',odrawing=false,ostart=null,osnap=null;
+function otl(){['ob','orc','oe'].forEach(k=>$(k).classList.remove('on'));$({brush:'ob',rect:'orc',erase:'oe'}[otool]).classList.add('on')}
+function omode(){const p=$('o_mode').value==='photo';$('o_photo').hidden=!p;$('o_aiopts').hidden=p}
+function fillObj(c){$('o_obj').innerHTML=Object.entries(c.objects).map(([k,v])=>`<option value=${k}>${v.label}</option>`).join('');window.OBJS=c.objects;
+ $('o_obj').onchange=setStyles;setStyles()}
+function setStyles(){$('o_style').innerHTML=OBJS[$('o_obj').value].styles.map(x=>`<option>${x}</option>`).join('')}
+function editObj(url){osrc=url;const im=new Image();im.crossOrigin='anonymous';im.onload=()=>{oimg=im;ocv=$('oc');ocv.width=im.naturalWidth;ocv.height=im.naturalHeight;
+ opaint=document.createElement('canvas');opaint.width=ocv.width;opaint.height=ocv.height;$('objed').hidden=false;$('objd').open=true;oredraw();
+ window.scrollTo({top:0});$('status').textContent='Paint where the object should go, then press Add object.'};im.src=url}
+function oredraw(){const c=ocv.getContext('2d');c.clearRect(0,0,ocv.width,ocv.height);c.drawImage(oimg,0,0);
+ const t=document.createElement('canvas');t.width=ocv.width;t.height=ocv.height;const x=t.getContext('2d');x.drawImage(opaint,0,0);x.globalCompositeOperation='source-in';x.fillStyle='#ff5d5d';x.fillRect(0,0,t.width,t.height);c.globalAlpha=.55;c.drawImage(t,0,0);c.globalAlpha=1}
+function oclear(){opaint.getContext('2d').clearRect(0,0,opaint.width,opaint.height);oredraw()}
+function opos(e){const r=ocv.getBoundingClientRect();return[(e.clientX-r.left)*ocv.width/r.width,(e.clientY-r.top)*ocv.height/r.height]}
+function ostroke(a,b){const x=opaint.getContext('2d');x.lineCap=x.lineJoin='round';x.lineWidth=$('obs').value*ocv.width/1000;x.globalCompositeOperation=otool=='erase'?'destination-out':'source-over';x.strokeStyle='#fff';x.beginPath();x.moveTo(a[0],a[1]);x.lineTo(b[0],b[1]);x.stroke()}
+const OC=$('oc');
+OC.onpointerdown=e=>{OC.setPointerCapture(e.pointerId);odrawing=true;ostart=opos(e);if(otool=='rect'){osnap=document.createElement('canvas');osnap.width=opaint.width;osnap.height=opaint.height;osnap.getContext('2d').drawImage(opaint,0,0)}else{ostroke(ostart,ostart);oredraw()}};
+OC.onpointermove=e=>{if(!odrawing)return;const p=opos(e);if(otool=='rect'){const x=opaint.getContext('2d');x.globalCompositeOperation='source-over';x.clearRect(0,0,opaint.width,opaint.height);x.drawImage(osnap,0,0);x.fillStyle='#fff';x.fillRect(ostart[0],ostart[1],p[0]-ostart[0],p[1]-ostart[1])}else{ostroke(ostart,p);ostart=p}oredraw()};
+OC.onpointerup=()=>{odrawing=false};
+async function addObject(){if(!oimg)return alert('Click "Edit objects" on a result first.');
+ const t=document.createElement('canvas');t.width=opaint.width;t.height=opaint.height;const x=t.getContext('2d');x.fillStyle='#000';x.fillRect(0,0,t.width,t.height);x.drawImage(opaint,0,0);
+ const blob=await new Promise(r=>t.toBlob(r,'image/png'));const fd=new FormData();
+ const photo=$('o_mode').value==='photo';fd.append('source',osrc);fd.append('mask',blob,'mask.png');fd.append('engine',$('engine').value);fd.append('upscale',$('upscale').checked?1:0);
+ if(photo){const f=$('o_file').files[0];if(!f){alert('Choose your object photo first.');return}fd.append('photo',f);fd.append('anchor',$('o_anchor').value);fd.append('shadow',$('o_shadow').checked?1:0);fd.append('harmonize',$('o_harm').checked?1:0)}
+ else{fd.append('obj',$('o_obj').value);fd.append('style',$('o_style').value);fd.append('color',$('o_usecol').checked?$('o_col').value:'');fd.append('extra',$('o_extra').value);fd.append('variations',$('o_var').value);fd.append('strength',$('o_str').value)}
+ $('o_go').disabled=true;$('out2').innerHTML='';$('out2h').hidden=false;
+ try{const r=await fetch(photo?'/api/place_object':'/api/inpaint',{method:'POST',body:fd});if(!r.ok)throw new Error((await r.json()).detail||await r.text());
+  const d=await r.json();await track(d.job_id,'out2');$('out2h').scrollIntoView({behavior:'smooth'})}
+ catch(e){$('status').textContent='Error: '+e.message}finally{$('o_go').disabled=false}}
 $('cs').oninput=e=>$('csv').textContent=e.target.value;
-$('file').onchange=()=>{sourceId="";const f=$('file').files[0];if(f)$('input').innerHTML=`<figure class=in><img src="${URL.createObjectURL(f)}"><figcaption><b>Input</b></figcaption></figure>`};
+$('file').onchange=()=>{if($('file').files[0])loadBg($('file').files[0]);sourceId="";const f=$('file').files[0];if(f)$('input').innerHTML=`<figure class=in><img src="${URL.createObjectURL(f)}"><figcaption><b>Input</b></figcaption></figure>`};
 async function run(seedOverride,promptOverride,presetsOverride){
  const fd=new FormData();const f=$('file').files[0];
  if(f&&!sourceId)fd.append('image',f);else if(sourceId)fd.append('source_id',sourceId);else return alert('Choose an input image first');
  fd.append('prompt',promptOverride??$('prompt').value);fd.append('negative',$('neg').value);
  fd.append('presets',presetsOverride??[...document.querySelectorAll('#presets input:checked')].map(i=>i.value).join(','));
- fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('steps',$('steps').value);
+ fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());fd.append('combos',[...document.querySelectorAll('#combos input:checked')].map(i=>i.value).join(','));fd.append('upscale',$('upscale').checked?1:0);fd.append('autocrop',$('autocrop').checked?1:0);
+ const rf=$('ref').files[0];if(rf&&!refId)fd.append('reference',rf);fd.append('use_ref',rf&&$('useref').checked?1:0);fd.append('ref_scale',$('rs').value);fd.append('steps',$('steps').value);
  fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);
- $('go').disabled=true;$('status').textContent='Generating… (first run downloads models)';
+ await addRegions(fd);$('go').disabled=true;$('out').innerHTML='';$('maps').innerHTML='';
  try{const r=await fetch('/api/generate',{method:'POST',body:fd});if(!r.ok)throw new Error(await r.text());
-  const d=await r.json();sourceId=d.source_id;$('status').textContent=`${d.options.length} options ready. Pick one, then "Refine" to keep its composition and change the prompt.`;
-  $('out').innerHTML=d.options.map(o=>`<figure><a href="${o.url}" target=_blank><img src="${o.url}"></a><figcaption><b>${o.label}</b> · seed ${o.seed}<br>
-  <button class=sec onclick="refine(${o.seed},'${o.preset}')">Refine this</button> <a class=sec style="color:#e0a458" href="${o.url}" download>Download</a></figcaption></figure>`).join('')}
+  const d=await r.json();sourceId=d.source_id;if($('ref').files[0])refId=true;await track(d.job_id)}
  catch(e){$('status').textContent='Error: '+e.message}finally{$('go').disabled=false}}
+let curJob=null;const fmt=t=>t>=60?Math.floor(t/60)+'m '+Math.round(t%60)+'s':Math.round(t)+'s';
+function cancelJob(){if(curJob)fetch(`/api/jobs/${curJob}/cancel`,{method:'POST'});$('pcancel').disabled=true}
+const scoreCol=v=>v>=60?'#4cd964':v>=40?'#e0a458':'#ff5d5d';
+function scoreBox(name,v,tip){if(v==null)return `<div title="${tip}"><small>${name}</small><b style="color:#6b7280">n/a</b><i></i></div>`;return `<div title="${tip}"><small>${name}</small><b style="color:${scoreCol(v)}">${v.toFixed(0)}%</b><i><u style="width:${Math.min(v,100)}%;background:${scoreCol(v)}"></u></i></div>`}
+function cards(opts){return opts.map(o=>`<figure><a href="${o.url}" target=_blank><img src="${o.url}"></a><figcaption><b>${o.label}</b> · seed ${o.seed}${o.swatch&&o.swatch.length?`<div class=cmbrow><span class=sw>${o.swatch.map(h=>`<i style="background:${h}"></i>`).join('')}</span></div>`:''}
+ ${o.kind==='inpaint'?'':`<div class=sc>${scoreBox('Structure',o.structure,'How much of your model\'s edge layout survives. ~100 identical, 55-70 good, under 35 drifted')}${scoreBox('Color',o.color,o.color==null?'Add a reference photo or painted region to get a colour score':'Closeness to your reference photo colours')}</div>`}
+ <button class=sec onclick="refine(${o.seed},'${o.preset}')">Refine this</button> <button class=sec onclick="editObj('${o.url}')">Edit objects</button> <a class=sec style="color:#e0a458" href="${o.url}" download>Download</a>${o.jid?` <a class=sec style="color:#9aa0ac" href="/api/export/${o.jid}/${o.idx}" title="Colours, materials and lighting as a brief for V-Ray / Lumion / D5">Spec</a>`:''}</figcaption></figure>`).join('')}
+async function track(id,tgt='out'){curJob=id;$('prog').hidden=false;$('pcancel').disabled=false;let shown=0,t0=Date.now();
+ while(true){const j=await (await fetch('/api/jobs/'+id)).json();const pct=j.total?j.done/j.total:0;
+  $('pbar').style.width=(pct*100).toFixed(1)+'%';$('ppct').innerHTML=`<b>${(pct*100).toFixed(0)}%</b>`;
+  $('pstage').innerHTML=j.status==='queued'?`<b>Queued</b> · position ${j.queue_position}`:`<b>${j.stage}</b>`;
+  $('pcount').textContent=`${j.options.length} image(s) ready · step ${Math.round(j.done)}/${Math.round(j.total)}`;
+  $('peta').textContent=j.status==='running'?(pct>.03?`Elapsed ${fmt(j.elapsed)} · ~${fmt(j.elapsed/pct*(1-pct))} left`:`Elapsed ${fmt(j.elapsed)} (first run downloads models)`):(j.status==='queued'?'Waiting for the GPU…':`Took ${fmt(j.elapsed)}`);
+  if(j.control_maps&&Object.keys(j.control_maps).length)if(tgt==='out')$('maps').innerHTML=Object.entries(j.control_maps).map(([k,u])=>`<figure title="What ControlNet sees"><a href="${u}" target=_blank><img src="${u}"></a><figcaption><b>${k==='canny'?'Edge map':'Depth map'}</b> · guides the render</figcaption></figure>`).join('');
+  j.options.forEach((o,i)=>{o.jid=j.id;o.idx=i});
+  if(j.options.length!==shown){shown=j.options.length;$(tgt).innerHTML=cards(j.options)}
+  if(['done','error','cancelled'].includes(j.status)){
+   $('status').textContent=j.status==='done'?`${j.options.length} options ready. Pick one, then "Refine" to keep its composition and change the prompt.`:j.status==='cancelled'?'Cancelled.':'Error: '+j.error;
+   $('pcancel').disabled=true;if(j.status==='error')$('pbar').style.background='#c0392b';else $('pbar').style.background='';
+   loadHist();return}
+  await new Promise(r=>setTimeout(r,600))}}
+let HIST=[];async function loadHist(){HIST=await (await fetch('/api/history')).json();
+ if(HIST.length)$('hist').innerHTML=HIST.map((h,i)=>`<div class=h><img src="${h.options[0].url}"><b>${h.settings.engine}</b> · ${h.options.length} img · ${h.seconds}s<br>${new Date(h.time*1000).toLocaleTimeString()}${h.status!=='done'?' ('+h.status+')':''}<br>
+  <button class=sec onclick="showHist(${i})">View</button><button class=sec onclick="applyHist(${i})">Apply settings</button></div>`).join('')}
+function showHist(i){const h=HIST[i];h.options.forEach((o,k)=>{o.jid=h.id;o.idx=k});$('prog').hidden=true;$('out').innerHTML=cards(h.options);if(h.source_id)sourceId=h.source_id;$('status').textContent='Showing past render.'}
+function applyHist(i){const s=HIST[i].settings;if(s.kind){$('status').textContent='Object edits have no form settings to restore; use Edit objects on the image instead.';return}$('prompt').value=s.prompt;$('neg').value=s.negative;$('per').value=s.per_preset;$('seed').value=s.seed;
+ $('engine').value=s.engine;setEng();if(s.steps)$('steps').value=s.steps;if(s.guidance)$('guid').value=s.guidance;$('modes').value=s.modes;$('cs').value=s.control_scale;$('csv').textContent=s.control_scale;
+ const cs=(s.combos||'').split(',');document.querySelectorAll('#combos input').forEach(c=>c.checked=cs.includes(c.value));const ps=s.presets.split(',');document.querySelectorAll('#presets input').forEach(c=>c.checked=ps.includes(c.value));
+ try{const c=JSON.parse(s.custom||'{}');document.querySelectorAll('#extras input').forEach(x=>x.checked=(c.extras||[]).includes(x.value));
+  PARTS.forEach(([k])=>{const d=c[k]||{};$('t_'+k).value=d.texture||d.material||'';const cc=$('c_'+k);if(cc){cc.value=d.color||'#d2a679';cc.dataset.on=d.color?1:''}});
+  $('r_rail').value=c.railing||'';$('r_ground').value=c.ground||''}catch(e){}
+ window.scrollTo(0,0);$('status').textContent='Settings from that render applied. (Reference photos and painted regions are not stored; re-add them if used.)'}
+loadHist();
 function refine(seed,preset){$('seed').value=seed;$('per').value=1;window.scrollTo(0,0);
  $('status').textContent=`Seed ${seed} locked. Edit the prompt on the left and press Generate to re-render the same composition with changes.`;
  document.querySelectorAll('#presets input').forEach(i=>i.checked=i.value===preset)}

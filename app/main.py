@@ -1,18 +1,22 @@
-import io, json, random, time, uuid
+import io, json, os, random, threading, time, uuid
 from pathlib import Path
 from fastapi import FastAPI, File, Form, UploadFile, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from PIL import Image
+from PIL import Image, ImageFilter
 
-from . import pipeline
-from .presets import BASE, NEGATIVE, PRESETS
+from . import pipeline, scoring
+from .presets import BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "outputs"
 OUT.mkdir(exist_ok=True)
 
 app = FastAPI(title="AI Facade Render Maker")
+JOBS = {}                     # job_id -> state (in memory)
+GPU_LOCK = threading.Lock()   # one render at a time; extra jobs wait as "queued"
+HISTORY = OUT / "history.json"
+_hist_lock = threading.Lock()
 app.mount("/outputs", StaticFiles(directory=OUT), name="outputs")
 
 
@@ -23,7 +27,11 @@ def index():
 
 @app.get("/api/config")
 def config():
-    return {"mock": pipeline.MOCK, "base": BASE, "negative": NEGATIVE,
+    return {"mock": pipeline.MOCK, "default_engine": os.getenv("DEFAULT_ENGINE", "sdxl"), "base": BASE, "negative": NEGATIVE,
+            "engines": {k: {"label": v["label"], "steps": v["steps"], "guidance": v["guidance"]} for k, v in pipeline.ENGINES.items()},
+            "objects": {k: {"label": v["label"], "styles": list(v["styles"])} for k, v in OBJECTS.items()},
+            "combos": {k: {"label": v["label"], "swatch": v["swatch"]} for k, v in COMBOS.items()},
+            "textures": list(TEXTURES), "extras": EXTRAS,
             "presets": {k: v["label"] for k, v in PRESETS.items()}}
 
 
@@ -36,8 +44,20 @@ async def generate(
     presets: str = Form("dusk,day,golden"),  # one option per preset -> "AI gives options"
     per_preset: int = Form(1),
     modes: str = Form("canny"),         # canny | depth | canny,depth
-    steps: int = Form(28),
-    guidance: float = Form(7.5),
+    reference: UploadFile = File(None),  # photo of the exact material/texture to copy
+    use_ref: int = Form(0),             # 1 = apply the saved reference of this source
+    ref_scale: float = Form(0.6),       # 0 = ignore reference, 1 = follow it strongly
+    # up to 3 regions: a reference photo + a painted mask (white = where it applies) + strength
+    ref_1: UploadFile = File(None), mask_1: UploadFile = File(None), scale_1: float = Form(0.7),
+    ref_2: UploadFile = File(None), mask_2: UploadFile = File(None), scale_2: float = Form(0.7),
+    ref_3: UploadFile = File(None), mask_3: UploadFile = File(None), scale_3: float = Form(0.7),
+    upscale: int = Form(1),             # 1 = 2x super-resolution after rendering (sharper)
+    autocrop: int = Form(1),            # 1 = crop to a portrait around the building (like the reference render)
+    combos: str = Form(""),             # comma list of colour-combination presets; one option per combo
+    custom: str = Form("{}"),           # JSON: colours / textures / extras per building part
+    engine: str = Form("sd15"),         # sd15 | sdxl
+    steps: int = Form(0),               # 0 = engine default
+    guidance: float = Form(0),
     control_scale: float = Form(1.0),
     seed: int = Form(-1),               # fixed seed => keep the same composition while editing prompt
 ):
@@ -49,26 +69,306 @@ async def generate(
     else:
         raise HTTPException(400, "Upload an input image first.")
 
+    if engine not in pipeline.ENGINES:
+        raise HTTPException(400, "Unknown engine")
+    if reference is not None and reference.filename:
+        Image.open(io.BytesIO(await reference.read())).convert("RGB").save(OUT / f"{sid}_ref.png")
+    ref_img = Image.open(OUT / f"{sid}_ref.png") if use_ref and (OUT / f"{sid}_ref.png").exists() else None
+    regions = []
+    for r, m, sc in ((ref_1, mask_1, scale_1), (ref_2, mask_2, scale_2), (ref_3, mask_3, scale_3)):
+        if r is not None and r.filename and m is not None and m.filename:
+            mi = Image.open(io.BytesIO(await m.read())).convert("L")
+            if mi.getextrema()[1] < 16:      # nothing painted -> skip
+                continue
+            regions.append({"ref": Image.open(io.BytesIO(await r.read())).convert("RGB"),
+                            "mask": mi, "scale": max(0.0, min(sc, 1.0))})
     src = Image.open(OUT / f"{sid}_input.png")
+    if autocrop:
+        box = pipeline.auto_crop_box(src)
+        for r in regions:
+            if r["mask"].size == src.size:
+                r["mask"] = r["mask"].crop(box)
+        src = src.crop(box)
     mode_list = [m for m in modes.split(",") if m in ("canny", "depth")] or ["canny"]
     keys = [p for p in presets.split(",") if p in PRESETS] or ["dusk"]
     per_preset = max(1, min(per_preset, 4))
+    try:
+        custom_dict = json.loads(custom or "{}")
+        build_custom(custom_dict)                      # validate
+    except Exception:
+        raise HTTPException(400, "Bad custom JSON")
+    combo_keys = [c for c in combos.split(",") if c in COMBOS] or [""]   # "" = no combo (use Customize only)
 
-    options, maps_url = [], {}
-    for key in keys:
-        full = f"{prompt.strip()}, {PRESETS[key]['prompt']}, {BASE}".strip(", ")
-        seeds = [seed if seed >= 0 else random.randint(0, 2**31 - 1) + i
-                 for i in range(per_preset)]
-        if seed >= 0:
-            seeds = [seed + i for i in range(per_preset)]
-        maps, imgs, used = pipeline.generate(
-            src, full, negative, mode_list, per_preset, seeds,
-            steps=steps, guidance=guidance, control_scale=control_scale)
-        for m, im in maps.items():
-            name = f"{sid}_{m}.png"; im.save(OUT / name); maps_url[m] = f"/outputs/{name}"
-        for im, s in zip(imgs, used):
-            name = f"{sid}_{key}_{s}_{int(time.time())}.png"
-            im.save(OUT / name)
-            options.append({"preset": key, "label": PRESETS[key]["label"],
-                            "seed": s, "url": f"/outputs/{name}", "prompt": full})
-    return {"source_id": sid, "options": options, "control_maps": maps_url}
+    settings = {"prompt": prompt, "negative": negative, "presets": ",".join(keys), "combos": ",".join(c for c in combo_keys if c), "per_preset": per_preset,
+                "modes": ",".join(mode_list), "engine": engine, "steps": steps, "guidance": guidance,
+                "control_scale": control_scale, "seed": seed, "custom": custom, "ref_scale": ref_scale,
+                "used_reference": ref_img is not None, "regions": len(regions)}
+    eff_steps = steps or pipeline.ENGINES[engine]["steps"]
+    settings["upscale"] = upscale
+    job = {"id": uuid.uuid4().hex[:10], "source_id": sid, "status": "queued", "done": 0.0,
+           "total": float(len(keys) * len(combo_keys) * per_preset * eff_steps), "options": [], "control_maps": {},
+           "error": None, "cancel": False, "created": time.time(), "started": None,
+           "finished": None, "settings": settings, "stage": "Waiting for GPU"}
+    JOBS[job["id"]] = job
+    threading.Thread(target=_run_job, daemon=True, args=(
+        job, src, keys, prompt, custom_dict, combo_keys, negative, mode_list, per_preset, seed, steps, guidance,
+        control_scale, engine, ref_img, regions, ref_scale, upscale)).start()
+    return {"job_id": job["id"], "source_id": sid}
+
+
+def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_list, per_preset, seed, steps, guidance,
+             control_scale, engine, ref_img, regions, ref_scale, upscale=0):
+    sid = job["source_id"]
+
+    def progress(n):
+        if job["cancel"]:
+            raise InterruptedError("cancelled")
+        job["done"] = min(job["done"] + n, job["total"])
+
+    try:
+        with GPU_LOCK:
+            if job["cancel"]:
+                raise InterruptedError("cancelled")
+            job["status"], job["started"] = "running", time.time()
+            for key in keys:
+              seeds = [seed + i if seed >= 0 else random.randint(0, 2**31 - 1) for i in range(per_preset)]  # same seeds for every combo => comparable
+              for ck in combo_keys:
+                combo = COMBOS.get(ck)
+                job["stage"] = f"Rendering {PRESETS[key]['label']}" + (f" · {combo['label']}" if combo else "")
+                custom_txt = build_custom(merge_custom(combo, custom_dict) if combo else custom_dict)
+                full = f"{prompt.strip()}, {custom_txt}, {PRESETS[key]['prompt']}, {BASE}".replace(", , ", ", ").strip(", ")
+                maps, imgs, used = pipeline.generate(
+                    src, full, negative, mode_list, per_preset, seeds,
+                    steps=steps, guidance=guidance, control_scale=control_scale, engine=engine,
+                    reference=ref_img, regions=[dict(r) for r in regions],
+                    ref_scale=max(0.0, min(ref_scale, 1.0)), progress=progress)
+                for m, im in maps.items():
+                    name = f"{sid}_{m}.png"; im.save(OUT / name); job["control_maps"][m] = f"/outputs/{name}"
+                for im, sd in zip(imgs, used):   # options appear in the UI as soon as each finishes
+                    name = f"{sid}_{key}_{sd}_{uuid.uuid4().hex[:6]}.png"
+                    col, col_detail = scoring.color_score(im, ref_img, regions)
+                    struct = scoring.structure_score(src, im)      # scored before upscaling (same grid as the control map)
+                    if upscale:
+                        job["stage"] = "Upscaling 2x"
+                        im = pipeline.upscale(im)
+                    im.save(OUT / name)
+                    job["options"].append({"preset": key, "label": PRESETS[key]["label"] + (" · " + combo["label"] if combo else ""), "combo": ck, "swatch": combo["swatch"] if combo else [], "materials": merge_custom(combo, custom_dict) if combo else custom_dict, "seed": sd,
+                                           "url": f"/outputs/{name}", "prompt": full,
+                                           "structure": struct,
+                                           "color": col, "color_detail": col_detail})
+        job["status"], job["done"], job["stage"] = "done", job["total"], "Finished"
+    except InterruptedError:
+        job["status"], job["stage"] = "cancelled", "Cancelled"
+    except Exception as e:  # surface model-download / CUDA errors in the UI
+        job["status"], job["error"], job["stage"] = "error", f"{type(e).__name__}: {e}", "Failed"
+    job["finished"] = time.time()
+    if job["options"]:
+        with _hist_lock:
+            hist = json.loads(HISTORY.read_text()) if HISTORY.exists() else []
+            hist.insert(0, {"id": job["id"], "source_id": sid, "time": job["finished"],
+                            "status": job["status"], "seconds": round(job["finished"] - job["started"], 1),
+                            "settings": job["settings"], "options": job["options"]})
+            HISTORY.write_text(json.dumps(hist[:50]))
+
+
+def _public(job):
+    d = {k: v for k, v in job.items() if k != "cancel"}
+    queued = [j for j in JOBS.values() if j["status"] == "queued" and j["created"] < job["created"]]
+    d["queue_position"] = len(queued) + 1 if job["status"] == "queued" else 0
+    d["elapsed"] = round((job["finished"] or time.time()) - job["started"], 1) if job["started"] else 0
+    return d
+
+
+@app.get("/api/jobs/{job_id}")
+def job_status(job_id: str):
+    if job_id not in JOBS:
+        h = next((x for x in _read_history() if x["id"] == job_id), None)   # finished jobs survive a restart
+        if not h:
+            raise HTTPException(404, "Unknown job")
+        return {"id": h["id"], "source_id": h.get("source_id", ""), "status": h["status"], "done": 1, "total": 1,
+                "options": h["options"], "control_maps": {}, "error": None, "settings": h["settings"],
+                "stage": "Finished", "queue_position": 0, "elapsed": h.get("seconds", 0), "from_history": True}
+    return _public(JOBS[job_id])
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def job_cancel(job_id: str):
+    if job_id not in JOBS:
+        raise HTTPException(404, "Unknown job")
+    JOBS[job_id]["cancel"] = True
+    return {"ok": True}
+
+
+def _read_history():
+    return json.loads(HISTORY.read_text()) if HISTORY.exists() else []
+
+
+@app.get("/api/history")
+def history():
+    return _read_history()
+
+
+def _start_simple_job(settings, total, stage, work):
+    """Shared runner for object edits. work(progress) -> list of (PIL image, seed, label, prompt)."""
+    job = {"id": uuid.uuid4().hex[:10], "source_id": settings.get("source", ""), "status": "queued", "done": 0.0,
+           "total": float(max(total, 1)), "options": [], "control_maps": {}, "error": None, "cancel": False,
+           "created": time.time(), "started": None, "finished": None, "settings": settings, "stage": "Waiting for GPU"}
+    JOBS[job["id"]] = job
+
+    def progress(n):
+        if job["cancel"]:
+            raise InterruptedError("cancelled")
+        job["done"] = min(job["done"] + n, job["total"])
+
+    def run():
+        try:
+            with GPU_LOCK:
+                if job["cancel"]:
+                    raise InterruptedError("cancelled")
+                job["status"], job["started"], job["stage"] = "running", time.time(), stage
+                for im, sd, label, prompt in work(progress, job):
+                    fn = f"{uuid.uuid4().hex[:10]}_obj_{sd}.png"; im.save(OUT / fn)
+                    job["options"].append({"preset": "inpaint", "kind": "inpaint", "label": label, "seed": sd,
+                                           "url": f"/outputs/{fn}", "prompt": prompt, "structure": None,
+                                           "color": None, "color_detail": [], "swatch": [], "materials": {}})
+            job["status"], job["done"], job["stage"] = "done", job["total"], "Finished"
+        except InterruptedError:
+            job["status"], job["stage"] = "cancelled", "Cancelled"
+        except Exception as e:
+            job["status"], job["error"], job["stage"] = "error", f"{type(e).__name__}: {e}", "Failed"
+        job["finished"] = time.time()
+        if job["options"]:
+            with _hist_lock:
+                hist = _read_history()
+                hist.insert(0, {"id": job["id"], "source_id": "", "time": job["finished"], "status": job["status"],
+                                "seconds": round(job["finished"] - (job["started"] or job["finished"]), 1),
+                                "settings": job["settings"], "options": job["options"]})
+                HISTORY.write_text(json.dumps(hist[:50]))
+    threading.Thread(target=run, daemon=True).start()
+    return {"job_id": job["id"]}
+
+
+def _load_source(source: str):
+    name = Path(source).name                                   # no path traversal: only files in outputs/
+    if not (OUT / name).is_file() or not name.lower().endswith((".png", ".jpg", ".jpeg")):
+        raise HTTPException(400, "Unknown source image")
+    return name, Image.open(OUT / name).convert("RGB")
+
+
+async def _read_mask(mask: UploadFile):
+    mk = Image.open(io.BytesIO(await mask.read())).convert("L")
+    if mk.getextrema()[1] < 16:
+        raise HTTPException(400, "Paint the area where the object should go first.")
+    return mk
+
+
+@app.post("/api/inpaint")
+async def inpaint_object(
+    source: str = Form(...),               # an image previously produced by this app, e.g. /outputs/abc.png
+    mask: UploadFile = File(...),          # white = where the object goes (any size; resized to the image)
+    obj: str = Form("swing"), style: str = Form(""), color: str = Form(""), extra: str = Form(""),
+    variations: int = Form(1), seed: int = Form(-1), strength: float = Form(0.99),
+    engine: str = Form("sd15"), steps: int = Form(0), guidance: float = Form(0), upscale: int = Form(0),
+):
+    name, img = _load_source(source)
+    if engine not in pipeline.ENGINES:
+        raise HTTPException(400, "Unknown engine")
+    if obj not in OBJECTS:
+        raise HTTPException(400, "Unknown object")
+    mk = await _read_mask(mask)
+    variations = max(1, min(variations, 4))
+    seeds = [seed + i if seed >= 0 else random.randint(0, 2**31 - 1) for i in range(variations)]
+    prompt = object_prompt(obj, style, color, extra)
+    eff = steps or pipeline.ENGINES[engine]["steps"]
+    label = OBJECTS[obj]["label"] + (f" · {style}" if style and obj != "custom" else "")
+
+    def work(progress, job):
+        outs = pipeline.inpaint(img, mk, prompt, OBJECT_NEGATIVE, engine, steps, guidance, strength, seeds, progress, label)
+        for im, sd in zip(outs, seeds):
+            yield (pipeline.upscale(im) if upscale else im), sd, label, prompt
+    return _start_simple_job({"kind": "inpaint", "object": obj, "style": style, "color": color, "extra": extra,
+                              "engine": engine, "source": name}, variations * eff * max(0.1, min(strength, 1.0)),
+                             f"Adding {label}", work)
+
+
+@app.post("/api/place_object")
+async def place_object(
+    source: str = Form(...), mask: UploadFile = File(...),
+    photo: UploadFile = File(...),         # photo of the real object (PNG with transparency is best; plain background also works)
+    anchor: str = Form("bottom"),          # bottom = stands on a floor, top = hangs from above, center
+    scale: float = Form(1.0), shadow: int = Form(1), match: float = Form(0.5),
+    harmonize: int = Form(1),              # 1 = light AI pass so lighting/edges blend into the scene
+    harmonize_strength: float = Form(0.35), engine: str = Form("sd15"), steps: int = Form(0), upscale: int = Form(0),
+):
+    name, img = _load_source(source)
+    if engine not in pipeline.ENGINES:
+        raise HTTPException(400, "Unknown engine")
+    mk = await _read_mask(mask)
+    ph = Image.open(io.BytesIO(await photo.read()))
+    anchor = anchor if anchor in ("bottom", "top", "center") else "bottom"
+    eff = steps or pipeline.ENGINES[engine]["steps"]
+    hs = max(0.15, min(harmonize_strength, 0.6))
+
+    def work(progress, job):
+        job["stage"] = "Cutting out and placing object"
+        cut = pipeline.cutout(ph)
+        comp, alpha = pipeline.composite_object(img, cut, mk, anchor, bool(shadow), max(0.0, min(match, 1.0)), scale)
+        if harmonize and not pipeline.MOCK:
+            job["stage"] = "Blending lighting (AI)"
+            grow = alpha.filter(ImageFilter.MaxFilter(15)).filter(ImageFilter.GaussianBlur(4))   # object + a margin
+            comp = pipeline.inpaint(comp, grow, "the same object, realistic photo, natural light and shadows, high detail",
+                                    OBJECT_NEGATIVE, engine, steps, 0, hs, [0], progress, "object")[0]
+        else:
+            progress(job["total"])
+        yield (pipeline.upscale(comp) if upscale else comp), 0, "Your object photo", "composited photo"
+    return _start_simple_job({"kind": "inpaint", "object": "photo", "anchor": anchor, "engine": engine, "source": name},
+                             eff * hs + 1, "Placing object", work)
+
+
+def _color_label(h):
+    from .presets import color_name
+    return f"{color_name(h)} ({h})"
+
+
+def build_spec(h, o):
+    """Markdown spec sheet for recreating a chosen option in V-Ray / Lumion / D5 / Enscape."""
+    st, mat = h["settings"], o.get("materials") or {}
+    names = {"walls": "Main facade walls", "ceiling": "Soffit / underside of balcony", "frames": "Window & door frames",
+             "gate": "Main gate", "compound": "Side compound wall", "railing": "Balcony railing", "ground": "Ground / road"}
+    L = [f"# Render spec: {o['label']}", "", f"_Concept generated by AI Facade Render Maker (seed {o['seed']}). Use as a brief for the final render._", ""]
+    L += ["## Look & lighting", f"- Style preset: **{PRESETS.get(o.get('preset'), {}).get('label', o.get('preset', ''))}**",
+          f"- Lighting setup: {LIGHTING.get(o.get('preset'), 'n/a')}", ""]
+    L += ["## Palette", *([f"- {_color_label(c)}" for c in o.get("swatch", [])] or ["- (no combination selected)"]), ""]
+    L += ["## Materials by part"]
+    rows = 0
+    for k, label in names.items():
+        v = mat.get(k)
+        if not v:
+            continue
+        bits = [v] if isinstance(v, str) else [(_color_label(v["color"]) if v.get("color") else ""),
+                                               TEXTURES.get(v.get("texture", ""), v.get("texture", "")), v.get("material", "")]
+        L.append(f"- **{label}:** " + ", ".join(b for b in bits if b)); rows += 1
+    if not rows:
+        L.append("- (kept as in the 3D model)")
+    L += ["", "## Extras / objects", *([f"- {EXTRAS[e]}" for e in mat.get("extras", []) if e in EXTRAS] or ["- none"]), ""]
+    L += ["## AI settings used", f"- Engine: {st.get('engine', '')}, steps: {st.get('steps') or 'default'}, "
+          f"control: {st.get('modes', '')}, structure strength: {st.get('control_scale', '')}",
+          f"- Reference photo used: {st.get('used_reference', False)}, painted regions: {st.get('regions', 0)}", ""]
+    if o.get("structure") is not None:
+        L += ["## Match scores", f"- Structure: {o['structure']}%", f"- Colour vs reference: {o['color'] if o.get('color') is not None else 'n/a'}%", ""]
+    L += ["## Prompt used", "```", o.get("prompt", ""), "```", "",
+          "## Notes for the final render", "- Text and patterns (name plate, jaali gate) must be modelled/textured in the 3D scene; the AI cannot reproduce them reliably.",
+          "- Geometry in the 3D model is the source of truth; this concept only guides colours, materials and mood."]
+    return "\n".join(L)
+
+
+@app.get("/api/export/{job_id}/{index}")
+def export_spec(job_id: str, index: int):
+    h = next((x for x in _read_history() if x["id"] == job_id), None)
+    if not h and job_id in JOBS:
+        j = JOBS[job_id]; h = {"settings": j["settings"], "options": j["options"]}
+    if not h or not (0 <= index < len(h["options"])):
+        raise HTTPException(404, "Unknown render")
+    from fastapi.responses import PlainTextResponse
+    return PlainTextResponse(build_spec(h, h["options"][index]), media_type="text/markdown",
+                             headers={"Content-Disposition": f'attachment; filename="render_spec_{job_id}_{index}.md"'})
