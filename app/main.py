@@ -5,7 +5,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
-from . import pipeline
+from . import pipeline, scoring
 from .presets import BASE, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -137,8 +137,11 @@ def _run_job(job, src, keys, prompt, custom_txt, negative, mode_list, per_preset
                 for im, sd in zip(imgs, used):   # options appear in the UI as soon as each finishes
                     name = f"{sid}_{key}_{sd}_{uuid.uuid4().hex[:6]}.png"
                     im.save(OUT / name)
+                    col, col_detail = scoring.color_score(im, ref_img, regions)
                     job["options"].append({"preset": key, "label": PRESETS[key]["label"], "seed": sd,
-                                           "url": f"/outputs/{name}", "prompt": full})
+                                           "url": f"/outputs/{name}", "prompt": full,
+                                           "structure": scoring.structure_score(src, im),
+                                           "color": col, "color_detail": col_detail})
         job["status"], job["done"], job["stage"] = "done", job["total"], "Finished"
     except InterruptedError:
         job["status"], job["stage"] = "cancelled", "Cancelled"

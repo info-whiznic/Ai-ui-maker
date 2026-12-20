@@ -27,6 +27,8 @@ details{margin-top:12px;background:#12141a;border:1px solid #333845;border-radiu
 #hist{display:flex;gap:10px;overflow-x:auto;padding:4px 0 10px}.h{flex:0 0 150px;background:#1c1f25;border:1px solid #2b2f38;border-radius:10px;padding:6px;font-size:11px;color:#9aa0ac}
 .h img{width:100%;border-radius:6px;display:block;margin-bottom:4px}.h button{margin:4px 2px 0 0;width:auto;padding:3px 7px;font-size:11px}
 h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
+.sc{display:flex;gap:8px;margin:6px 0 2px}.sc div{flex:1;background:#12141a;border-radius:8px;padding:6px 8px}.sc small{display:block;color:#9aa0ac;font-size:10px;text-transform:uppercase;letter-spacing:.05em}
+.sc b{font-size:18px}.sc i{display:block;height:4px;border-radius:9px;background:#2b2f38;margin-top:4px;overflow:hidden}.sc i u{display:block;height:100%}
 </style></head><body>
 <aside>
 <h1>AI Facade Render Maker <span id="mock" class="badge" hidden>MOCK</span></h1>
@@ -120,7 +122,10 @@ async function run(seedOverride,promptOverride,presetsOverride){
  catch(e){$('status').textContent='Error: '+e.message}finally{$('go').disabled=false}}
 let curJob=null;const fmt=t=>t>=60?Math.floor(t/60)+'m '+Math.round(t%60)+'s':Math.round(t)+'s';
 function cancelJob(){if(curJob)fetch(`/api/jobs/${curJob}/cancel`,{method:'POST'});$('pcancel').disabled=true}
-function cards(opts){return opts.map(o=>`<figure><a href="${o.url}" target=_blank><img src="${o.url}"></a><figcaption><b>${o.label}</b> · seed ${o.seed}<br>
+const scoreCol=v=>v>=60?'#4cd964':v>=40?'#e0a458':'#ff5d5d';
+function scoreBox(name,v,tip){if(v==null)return `<div title="${tip}"><small>${name}</small><b style="color:#6b7280">n/a</b><i></i></div>`;return `<div title="${tip}"><small>${name}</small><b style="color:${scoreCol(v)}">${v.toFixed(0)}%</b><i><u style="width:${Math.min(v,100)}%;background:${scoreCol(v)}"></u></i></div>`}
+function cards(opts){return opts.map(o=>`<figure><a href="${o.url}" target=_blank><img src="${o.url}"></a><figcaption><b>${o.label}</b> · seed ${o.seed}
+ <div class=sc>${scoreBox('Structure',o.structure,'How much of your model\'s edge layout survives. ~100 identical, 55-70 good, under 35 drifted')}${scoreBox('Color',o.color,o.color==null?'Add a reference photo or painted region to get a colour score':'Closeness to your reference photo colours')}</div>
  <button class=sec onclick="refine(${o.seed},'${o.preset}')">Refine this</button> <a class=sec style="color:#e0a458" href="${o.url}" download>Download</a></figcaption></figure>`).join('')}
 async function track(id){curJob=id;$('prog').hidden=false;$('pcancel').disabled=false;let shown=0,t0=Date.now();
  while(true){const j=await (await fetch('/api/jobs/'+id)).json();const pct=j.total?j.done/j.total:0;

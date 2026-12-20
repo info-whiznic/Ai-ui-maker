@@ -10,6 +10,10 @@ with **Stable Diffusion + ControlNet** (canny edges and/or depth keep the geomet
 - **Reference image**: upload a photo of a real material (stone, wood, plaster); IP-Adapter copies its look, ControlNet keeps the geometry. Strength slider 0-1.
 - **Regions**: paint up to 3 areas on your image (brush or rectangle) and give each its own reference photo and strength, e.g. stone on the front wall, wood on the gate. Uses IP-Adapter attention masks; overrides the single global reference. API: `ref_N` + `mask_N` (white = area) + `scale_N`, N=1..3.
 - **Live tracking**: renders run as background jobs with a progress bar, step count, ETA, queue position, live results and Cancel. A History strip keeps the last 50 renders (view them, or "Apply settings" to restore). API: `POST /api/generate` -> `job_id`, `GET /api/jobs/{id}`, `POST /api/jobs/{id}/cancel`, `GET /api/history`.
+- **Match score** under every result (`app/scoring.py`):
+  - *Structure %*: Canny edges of your model vs the output, F1 with a 2px tolerance, measured only around the building. ~100 = identical layout, 55-70 = good render, under 35 = geometry drifted. (Self = 100, good render = 63, a different building = 24, noise = 4.)
+  - *Color %*: dominant-colour (Lab) distance between the output and your reference photo (inside each painted region when regions are used). Shows n/a when no reference is given. dE 0 = 100%, dE 50+ = 0%.
+  Scores are relative guides for comparing options, not a pixel-exact "match percentage".
 - **Refine**: click "Refine this" on an option to lock its seed, edit the prompt, and re-render the same composition.
 
 ## Run
@@ -42,3 +46,5 @@ Input (auto-cropped) | Canny edges used by ControlNet | Output with the "Match r
 <img src="examples/input_cropped.png" width="220"> <img src="examples/canny_edges.png" width="220"> <img src="examples/output_reference_preset_sd15_cpu.png" width="220">
 
 Closer results: use SDXL on a GPU, Canny + Depth, a reference render as the style reference (strength ~0.5), and add the jaali gate / name plate in an editor afterwards.
+
+![Match scores](examples/match_scores_screenshot.png)
