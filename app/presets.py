@@ -212,3 +212,14 @@ def object_prompt(obj: str, style: str, color: str = "", extra: str = "") -> str
     parts = [phrase, extra.strip()]
     base = ", ".join(p for p in parts if p)
     return f"a photo of {base}, clearly visible, realistic, matching the scene lighting, high detail"
+
+
+# Lighting / environment hints per style, for setting up the final render in V-Ray, Lumion, D5, Enscape...
+LIGHTING = {
+    "reference": "Blue-hour sky (sun ~3-6 degrees below the horizon), warm 2700-3000K accent lights: LED outline on the arches, soffit downlights, wall sconces; wet reflective road; trees both sides.",
+    "dusk": "Blue-hour HDRI / physical sky at dusk, warm 2700-3000K facade and soffit lights, wet reflective road.",
+    "day": "Clear daylight sky, sun ~40-55 degrees, soft cloud HDRI, neutral 5500-6500K, crisp shadows.",
+    "night": "Night sky, no sun; warm 2700K architectural lighting, spotlights on facade, glowing windows, wet street reflections.",
+    "golden": "Golden-hour sun ~5-10 degrees above the horizon, 3500-4500K, long soft shadows, orange-pink sky.",
+    "overcast": "Overcast sky dome, soft even light 6000-7000K, low contrast, damp ground.",
+}

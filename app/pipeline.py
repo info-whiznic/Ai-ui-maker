@@ -3,7 +3,7 @@ import os
 import time
 import numpy as np
 import cv2
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 MOCK = os.getenv("MOCK", "0") == "1"
 ENGINES = {
@@ -286,3 +286,79 @@ def inpaint(img: Image.Image, mask: Image.Image, prompt: str, negative: str, eng
         out = img.copy(); out.paste(patch, (l, t), soft)
         results.append(out)
     return results
+
+
+def cutout(photo: Image.Image) -> Image.Image:
+    """RGBA cut-out of an object photo. Uses the photo's own alpha if it has one, else GrabCut on a plain background."""
+    if photo.mode in ("RGBA", "LA") and np.array(photo.convert("RGBA"))[..., 3].min() < 250:
+        return photo.convert("RGBA")
+    rgb = np.array(photo.convert("RGB"))
+    h, w = rgb.shape[:2]
+    scale = 512 / max(h, w) if max(h, w) > 512 else 1.0
+    small = cv2.resize(rgb, (int(w * scale), int(h * scale))) if scale < 1 else rgb.copy()
+    sh, sw = small.shape[:2]
+    m = np.zeros((sh, sw), np.uint8)
+    mx, my = max(2, sw // 50), max(2, sh // 50)
+    rect = (mx, my, sw - 2 * mx, sh - 2 * my)
+    try:
+        bgd, fgd = np.zeros((1, 65), np.float64), np.zeros((1, 65), np.float64)
+        cv2.grabCut(small, m, rect, bgd, fgd, 5, cv2.GC_INIT_WITH_RECT)
+        fg = ((m == cv2.GC_FGD) | (m == cv2.GC_PR_FGD)).astype(np.uint8) * 255
+    except cv2.error:
+        fg = np.full((sh, sw), 255, np.uint8)
+    fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    a = Image.fromarray(fg).resize((w, h), Image.LANCZOS).filter(ImageFilter.GaussianBlur(1.2))
+    out = photo.convert("RGB").convert("RGBA"); out.putalpha(a)
+    return out
+
+
+def composite_object(img: Image.Image, obj: Image.Image, mask: Image.Image, anchor="bottom",
+                     shadow=True, match=0.5, scale=1.0):
+    """Place an RGBA object inside the painted box. anchor: bottom (stands on floor) | top (hangs) | center.
+    Returns (composite, object_alpha_mask_in_image_coords)."""
+    img = img.convert("RGB")
+    W, H = img.size
+    mask = mask.convert("L").resize(img.size, Image.LANCZOS)
+    box = mask.point(lambda v: 255 if v > 127 else 0).getbbox()
+    if not box:
+        raise ValueError("Paint the area where the object should go first.")
+    obj = obj.convert("RGBA")
+    bb = obj.getchannel("A").point(lambda v: 255 if v > 24 else 0).getbbox()
+    if bb:
+        obj = obj.crop(bb)
+    bx0, by0, bx1, by1 = box
+    bw, bh = bx1 - bx0, by1 - by0
+    s = min(bw / obj.width, bh / obj.height) * max(0.2, min(scale, 1.5))
+    ow, oh = max(2, int(obj.width * s)), max(2, int(obj.height * s))
+    obj = obj.resize((ow, oh), Image.LANCZOS)
+    ox = bx0 + (bw - ow) // 2
+    oy = {"bottom": by1 - oh, "top": by0, "center": by0 + (bh - oh) // 2}.get(anchor, by1 - oh)
+    ox, oy = max(0, min(ox, W - ow)), max(0, min(oy, H - oh))
+    # colour match: pull the object's colour statistics toward the surrounding scene (match = 0..1)
+    if match > 0:
+        pad = max(ow, oh) // 2
+        ring = np.array(img.crop((max(ox - pad, 0), max(oy - pad, 0), min(ox + ow + pad, W), min(oy + oh + pad, H)))).reshape(-1, 3)
+        a = np.array(obj.getchannel("A")) > 128
+        o_rgb = np.array(obj.convert("RGB")).astype(np.float32)
+        lab_o = cv2.cvtColor(o_rgb.astype(np.uint8), cv2.COLOR_RGB2LAB).astype(np.float32)
+        lab_r = cv2.cvtColor(ring.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.float32)
+        if a.sum() > 10:
+            mo, so = lab_o[a].mean(0), lab_o[a].std(0) + 1e-3
+            mr, sr = lab_r.mean(0), lab_r.std(0) + 1e-3
+            tgt = (lab_o - mo) * (np.clip(sr / so, 0.6, 1.4) * 0.5 + 0.5) + mr * 0.6 + mo * 0.4  # gentle transfer
+            lab_n = lab_o * (1 - match) + tgt * match
+            o_rgb = cv2.cvtColor(np.clip(lab_n, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32)
+        obj = Image.merge("RGBA", (*Image.fromarray(o_rgb.astype(np.uint8)).split(), obj.getchannel("A")))
+    out = img.copy()
+    if shadow:
+        sh = Image.new("L", img.size, 0)
+        d = ImageDraw.Draw(sh)
+        if anchor == "bottom":   # contact shadow on the floor under the object
+            d.ellipse((ox + ow * 0.08, oy + oh - max(4, oh // 14), ox + ow * 0.92, oy + oh + max(4, oh // 14)), fill=150)
+        else:                    # soft drop shadow offset to the lower-right
+            d.bitmap((ox + max(3, ow // 25), oy + max(3, oh // 25)), obj.getchannel("A").point(lambda v: v // 3), fill=255)
+        sh = sh.filter(ImageFilter.GaussianBlur(max(2, ow // 25)))
+        out = Image.composite(Image.new("RGB", img.size, (10, 10, 14)), out, sh.point(lambda v: int(v * 0.55)))
+    out.paste(obj.convert("RGB"), (ox, oy), obj.getchannel("A"))
+    full_a = Image.new("L", img.size, 0); full_a.paste(obj.getchannel("A"), (ox, oy))
+    return out, full_a

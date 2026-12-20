@@ -19,6 +19,9 @@ with **Stable Diffusion + ControlNet** (canny edges and/or depth keep the geomet
 - **Colour combinations**: 6 palettes (warm beige + black + wood, modern white + charcoal, terracotta + cream, sage + cream, grey concrete + wood, champagne + navy). Tick several and the AI makes one option per combo, with the same seed so only the palette changes (`examples/color_combinations_same_seed.png`). Anything you set in Customize (e.g. a texture) overrides that part of the combo. API: `combos=beige_black,white_charcoal`.
 - **Objects (inpainting)**: click *Edit objects* on a result, choose an object (swing, seating, planters, table, lights, decor, car, or custom text) and style, paint where it goes, press *Add object*. Only the painted area is redrawn (crop around the mask, inpaint at the model's native size, feathered blend-back), so the rest of the render stays untouched. Results appear under "Object edits" and can be edited again. API: `POST /api/inpaint` (`source`, `mask`, `obj`, `style`, `color`, `extra`).
   **Tested limitation:** with SD 1.5 inpainting on CPU the model did *not* draw a swing in 3 attempts (456px and 712px renders, long and short prompts, guidance 7.5-9.5); it extended the background texture instead (`examples/object_inpaint_swing_*_before_after.png`). The blending itself is clean. Expect better results from SDXL inpainting on a GPU at 1024px, larger painted areas, or compositing a real photo of the object and only harmonising it.
+- **Object photo placement (reliable)**: in the Objects panel choose *Use my object photo*, upload a photo of the real swing/sofa/etc. (transparent PNG, or a plain background that is cut out automatically), paint the spot, pick an anchor (stands on floor / hangs from above / centre). The app scales it to the painted box, matches colours to the scene, adds a shadow, and optionally runs a light AI pass to blend the lighting. The object is guaranteed to appear, unlike pure AI drawing. API: `POST /api/place_object`.
+- **Spec export**: the *Spec* button on a result downloads a Markdown brief (palette with names and hex, materials per part, lighting setup hints, extras, AI settings, scores, prompt) to recreate the look in V-Ray / Lumion / D5. API: `GET /api/export/{job_id}/{index}`.
+- **Jobs survive restarts**: finished jobs are served from `outputs/history.json` after a server restart (running/queued jobs are still lost).
 - **Refine**: click "Refine this" on an option to lock its seed, edit the prompt, and re-render the same composition.
 
 ## Run
@@ -61,5 +64,13 @@ Closer results: use SDXL on a GPU, Canny + Depth, a reference render as the styl
 | Regions: gate + sky/trees + window-facade crop, 640px | 56 | 78 | Closer trees, sky and gate; walls turn pale grey |
 | Regions: gate + sky/trees only, 896px | 57 | 68 | Crisp geometry, good sky/trees, but the gate's jaali pattern spreads over the whole facade (see `examples/gate_sky_regions_896px.png`) |
 | Same, with 3 leak fixes (gate 0.4, tight jaali crop, pattern negatives) | 50 | 68 | Pattern leak gone, clean walls, good sky/trees; but walls stay pale cream-green (not beige) and the gate loses its jaali detail (`examples/gate_sky_regions_896px_fixed.png`) |
+| Gate 0.6 + tight jaali crop + beige-combo wording in the prompt, 896px | 56 | 78 | Best region result: no leak, sand-textured cream plaster walls, crisp geometry; gate jaali still faint, walls cream not warm beige (`examples/gate_sky_regions_896px_gate06_beige.png`) |
 | Regions + plaster wall region 0.75 | 60 | 81 | Speckled stone walls |
 | Regions + plaster wall region 0.35 | 56 | 79 | Green mosaic walls: **don't use a wall region**, set wall colour/texture with the Customize panel instead |
+
+
+## Tests
+```bash
+pip install pytest httpx
+pytest -q tests        # mock mode, no GPU needed (15 tests: presets, scoring, depth regression, compositing, inpaint/place/export/history APIs)
+```

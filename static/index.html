@@ -52,10 +52,14 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 <div id="slots"></div></details>
 <details id="objd"><summary>Objects: add a swing, seating, plants… (inpainting)</summary>
 <p style="font-size:12px;color:#9aa0ac;margin:8px 0">1) Click <b>Edit objects</b> on a result. 2) Pick the object and style. 3) Paint where it should go (slightly larger than the object). 4) Press Add object. Only the painted area is redrawn.</p>
-<label>Object</label><select id="o_obj"></select><label>Style</label><select id="o_style"></select>
+<label>Mode</label><select id="o_mode" onchange="omode()"><option value="ai">AI draws the object</option><option value="photo">Use my object photo (reliable)</option></select>
+<div id="o_photo" hidden><label>Object photo</label><input type=file id="o_file" accept="image/*"><p style="font-size:11px;color:#9aa0ac;margin:4px 0">PNG with transparent background is best; a photo on a plain background is cut out automatically.</p>
+<label>Anchor</label><select id="o_anchor"><option value="bottom">Stands on the floor</option><option value="top">Hangs from above (swing)</option><option value="center">Centre</option></select>
+<label><input type=checkbox id="o_shadow" checked style="width:auto"> Add shadow</label><label><input type=checkbox id="o_harm" checked style="width:auto"> AI-blend lighting (slower)</label></div>
+<div id="o_aiopts"><label>Object</label><select id="o_obj"></select><label>Style</label><select id="o_style"></select>
 <label><input type=checkbox id="o_usecol" style="width:auto"> Colour</label><input type=color id="o_col" value="#d2a679">
 <label>Extra description</label><input type=text id="o_extra" placeholder="e.g. with a mustard cushion">
-<div class="row"><div><label>Variations</label><input type=number id="o_var" value="2" min="1" max="4"></div><div><label>Strength <span id="o_sv">0.99</span></label><input type=range id="o_str" min=".6" max="1" step=".01" value=".99" style="width:100%" oninput="$('o_sv').textContent=this.value"></div></div>
+</div><div class="row"><div><label>Variations</label><input type=number id="o_var" value="2" min="1" max="4"></div><div><label>Strength <span id="o_sv">0.99</span></label><input type=range id="o_str" min=".6" max="1" step=".01" value=".99" style="width:100%" oninput="$('o_sv').textContent=this.value"></div></div>
 <button id="o_go" onclick="addObject()">Add object</button></details>
 <label>3 · Options the AI should propose</label><div class="chips" id="presets"></div>
 <div class="row"><div><label>Variations / option</label><input type="number" id="per" value="1" min="1" max="4"></div>
@@ -129,6 +133,7 @@ async function addRegions(fd){for(let i=0;i<3;i++){const f=$('rf'+i).files[0];if
 
 let ocv,octx,opaint,oimg=null,osrc='',otool='brush',odrawing=false,ostart=null,osnap=null;
 function otl(){['ob','orc','oe'].forEach(k=>$(k).classList.remove('on'));$({brush:'ob',rect:'orc',erase:'oe'}[otool]).classList.add('on')}
+function omode(){const p=$('o_mode').value==='photo';$('o_photo').hidden=!p;$('o_aiopts').hidden=p}
 function fillObj(c){$('o_obj').innerHTML=Object.entries(c.objects).map(([k,v])=>`<option value=${k}>${v.label}</option>`).join('');window.OBJS=c.objects;
  $('o_obj').onchange=setStyles;setStyles()}
 function setStyles(){$('o_style').innerHTML=OBJS[$('o_obj').value].styles.map(x=>`<option>${x}</option>`).join('')}
@@ -147,11 +152,11 @@ OC.onpointerup=()=>{odrawing=false};
 async function addObject(){if(!oimg)return alert('Click "Edit objects" on a result first.');
  const t=document.createElement('canvas');t.width=opaint.width;t.height=opaint.height;const x=t.getContext('2d');x.fillStyle='#000';x.fillRect(0,0,t.width,t.height);x.drawImage(opaint,0,0);
  const blob=await new Promise(r=>t.toBlob(r,'image/png'));const fd=new FormData();
- fd.append('source',osrc);fd.append('mask',blob,'mask.png');fd.append('obj',$('o_obj').value);fd.append('style',$('o_style').value);
- fd.append('color',$('o_usecol').checked?$('o_col').value:'');fd.append('extra',$('o_extra').value);fd.append('variations',$('o_var').value);
- fd.append('strength',$('o_str').value);fd.append('engine',$('engine').value);fd.append('upscale',$('upscale').checked?1:0);
+ const photo=$('o_mode').value==='photo';fd.append('source',osrc);fd.append('mask',blob,'mask.png');fd.append('engine',$('engine').value);fd.append('upscale',$('upscale').checked?1:0);
+ if(photo){const f=$('o_file').files[0];if(!f){alert('Choose your object photo first.');return}fd.append('photo',f);fd.append('anchor',$('o_anchor').value);fd.append('shadow',$('o_shadow').checked?1:0);fd.append('harmonize',$('o_harm').checked?1:0)}
+ else{fd.append('obj',$('o_obj').value);fd.append('style',$('o_style').value);fd.append('color',$('o_usecol').checked?$('o_col').value:'');fd.append('extra',$('o_extra').value);fd.append('variations',$('o_var').value);fd.append('strength',$('o_str').value)}
  $('o_go').disabled=true;$('out2').innerHTML='';$('out2h').hidden=false;
- try{const r=await fetch('/api/inpaint',{method:'POST',body:fd});if(!r.ok)throw new Error((await r.json()).detail||await r.text());
+ try{const r=await fetch(photo?'/api/place_object':'/api/inpaint',{method:'POST',body:fd});if(!r.ok)throw new Error((await r.json()).detail||await r.text());
   const d=await r.json();await track(d.job_id,'out2');$('out2h').scrollIntoView({behavior:'smooth'})}
  catch(e){$('status').textContent='Error: '+e.message}finally{$('o_go').disabled=false}}
 $('cs').oninput=e=>$('csv').textContent=e.target.value;
@@ -174,7 +179,7 @@ const scoreCol=v=>v>=60?'#4cd964':v>=40?'#e0a458':'#ff5d5d';
 function scoreBox(name,v,tip){if(v==null)return `<div title="${tip}"><small>${name}</small><b style="color:#6b7280">n/a</b><i></i></div>`;return `<div title="${tip}"><small>${name}</small><b style="color:${scoreCol(v)}">${v.toFixed(0)}%</b><i><u style="width:${Math.min(v,100)}%;background:${scoreCol(v)}"></u></i></div>`}
 function cards(opts){return opts.map(o=>`<figure><a href="${o.url}" target=_blank><img src="${o.url}"></a><figcaption><b>${o.label}</b> · seed ${o.seed}${o.swatch&&o.swatch.length?`<div class=cmbrow><span class=sw>${o.swatch.map(h=>`<i style="background:${h}"></i>`).join('')}</span></div>`:''}
  ${o.kind==='inpaint'?'':`<div class=sc>${scoreBox('Structure',o.structure,'How much of your model\'s edge layout survives. ~100 identical, 55-70 good, under 35 drifted')}${scoreBox('Color',o.color,o.color==null?'Add a reference photo or painted region to get a colour score':'Closeness to your reference photo colours')}</div>`}
- <button class=sec onclick="refine(${o.seed},'${o.preset}')">Refine this</button> <button class=sec onclick="editObj('${o.url}')">Edit objects</button> <a class=sec style="color:#e0a458" href="${o.url}" download>Download</a></figcaption></figure>`).join('')}
+ <button class=sec onclick="refine(${o.seed},'${o.preset}')">Refine this</button> <button class=sec onclick="editObj('${o.url}')">Edit objects</button> <a class=sec style="color:#e0a458" href="${o.url}" download>Download</a>${o.jid?` <a class=sec style="color:#9aa0ac" href="/api/export/${o.jid}/${o.idx}" title="Colours, materials and lighting as a brief for V-Ray / Lumion / D5">Spec</a>`:''}</figcaption></figure>`).join('')}
 async function track(id,tgt='out'){curJob=id;$('prog').hidden=false;$('pcancel').disabled=false;let shown=0,t0=Date.now();
  while(true){const j=await (await fetch('/api/jobs/'+id)).json();const pct=j.total?j.done/j.total:0;
   $('pbar').style.width=(pct*100).toFixed(1)+'%';$('ppct').innerHTML=`<b>${(pct*100).toFixed(0)}%</b>`;
@@ -182,6 +187,7 @@ async function track(id,tgt='out'){curJob=id;$('prog').hidden=false;$('pcancel')
   $('pcount').textContent=`${j.options.length} image(s) ready · step ${Math.round(j.done)}/${Math.round(j.total)}`;
   $('peta').textContent=j.status==='running'?(pct>.03?`Elapsed ${fmt(j.elapsed)} · ~${fmt(j.elapsed/pct*(1-pct))} left`:`Elapsed ${fmt(j.elapsed)} (first run downloads models)`):(j.status==='queued'?'Waiting for the GPU…':`Took ${fmt(j.elapsed)}`);
   if(j.control_maps&&Object.keys(j.control_maps).length)if(tgt==='out')$('maps').innerHTML=Object.entries(j.control_maps).map(([k,u])=>`<figure title="What ControlNet sees"><a href="${u}" target=_blank><img src="${u}"></a><figcaption><b>${k==='canny'?'Edge map':'Depth map'}</b> · guides the render</figcaption></figure>`).join('');
+  j.options.forEach((o,i)=>{o.jid=j.id;o.idx=i});
   if(j.options.length!==shown){shown=j.options.length;$(tgt).innerHTML=cards(j.options)}
   if(['done','error','cancelled'].includes(j.status)){
    $('status').textContent=j.status==='done'?`${j.options.length} options ready. Pick one, then "Refine" to keep its composition and change the prompt.`:j.status==='cancelled'?'Cancelled.':'Error: '+j.error;
@@ -191,7 +197,7 @@ async function track(id,tgt='out'){curJob=id;$('prog').hidden=false;$('pcancel')
 let HIST=[];async function loadHist(){HIST=await (await fetch('/api/history')).json();
  if(HIST.length)$('hist').innerHTML=HIST.map((h,i)=>`<div class=h><img src="${h.options[0].url}"><b>${h.settings.engine}</b> · ${h.options.length} img · ${h.seconds}s<br>${new Date(h.time*1000).toLocaleTimeString()}${h.status!=='done'?' ('+h.status+')':''}<br>
   <button class=sec onclick="showHist(${i})">View</button><button class=sec onclick="applyHist(${i})">Apply settings</button></div>`).join('')}
-function showHist(i){const h=HIST[i];$('prog').hidden=true;$('out').innerHTML=cards(h.options);if(h.source_id)sourceId=h.source_id;$('status').textContent='Showing past render.'}
+function showHist(i){const h=HIST[i];h.options.forEach((o,k)=>{o.jid=h.id;o.idx=k});$('prog').hidden=true;$('out').innerHTML=cards(h.options);if(h.source_id)sourceId=h.source_id;$('status').textContent='Showing past render.'}
 function applyHist(i){const s=HIST[i].settings;if(s.kind){$('status').textContent='Object edits have no form settings to restore; use Edit objects on the image instead.';return}$('prompt').value=s.prompt;$('neg').value=s.negative;$('per').value=s.per_preset;$('seed').value=s.seed;
  $('engine').value=s.engine;setEng();if(s.steps)$('steps').value=s.steps;if(s.guidance)$('guid').value=s.guidance;$('modes').value=s.modes;$('cs').value=s.control_scale;$('csv').textContent=s.control_scale;
  const cs=(s.combos||'').split(',');document.querySelectorAll('#combos input').forEach(c=>c.checked=cs.includes(c.value));const ps=s.presets.split(',');document.querySelectorAll('#presets input').forEach(c=>c.checked=ps.includes(c.value));
