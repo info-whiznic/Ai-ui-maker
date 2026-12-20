@@ -5,14 +5,27 @@ from PIL import Image
 from .sky import make_sky
 
 
-def glass_effect(img, mask, style="day", reflect=0.4, glow=0.0, bloom=0.5, seed=5):
+def glass_effect(img, mask, style="day", reflect=0.4, glow=0.0, bloom=0.5, seed=5, env="sky", horizon=0.55):
     img = img.convert("RGB"); W, H = img.size
     mk = cv2.GaussianBlur(np.array(mask.convert("L").resize((W, H))).astype(np.float32) / 255.0, (0, 0), 1.0)[..., None]
     a = np.array(img).astype(np.float32)
     out = a.copy()
     if reflect > 0:
         sky = np.array(make_sky(style, (W, H), seed)).astype(np.float32)
+        if env == "scene":
+            # surroundings: sky above the horizon, the render's own street/ground strip (mirrored, darker) below it
+            hy = int(np.clip(horizon, 0.3, 0.8) * H)
+            strip = a[int(H * 0.86):int(H * 0.97)]
+            ground = cv2.resize(strip[::-1], (W, H - hy), interpolation=cv2.INTER_AREA) * 0.8
+            sky[hy:] = ground
         sky = cv2.GaussianBlur(sky, (0, 0), 6)
+        if env == "scene":                                                       # each pane sees a slightly different slice
+            n0, lbl0 = cv2.connectedComponents((mk[..., 0] > 0.5).astype(np.uint8), connectivity=8)
+            rr = np.random.default_rng(seed + 1); shifted = sky.copy()
+            for i in range(1, n0):
+                sel = lbl0 == i
+                shifted[sel] = np.roll(sky, int(rr.integers(-W // 8, W // 8)), axis=1)[sel]
+            sky = shifted
         grad = np.linspace(0.75, 1.15, H, dtype=np.float32)[:, None, None]       # brighter toward the horizon
         refl = sky * grad
         keep = 0.45                                                                # keep some of the original pane (frames, depth)

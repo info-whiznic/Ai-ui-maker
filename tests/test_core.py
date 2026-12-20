@@ -417,3 +417,119 @@ def test_glass_perspective_surfaces_sheet_and_spec_target(client, render):
 
 def test_sketchup_idpass_script_download(client):
     r = client.get("/api/sketchup_script?which=idpass"); assert r.status_code == 200 and "ID Pass" in r.text
+
+
+# ---------- material match, sun, scatter, projects, review links ----------
+def test_match_material_finds_the_same_material_from_a_photo_of_it():
+    from app import matchmat, materials
+    for mid in ("jaali", "tile_white", "brick_red"):
+        ref = materials.make_material(mid, 300, seed=21)
+        top = [m for m, _, _ in matchmat.suggest(matchmat.describe(ref), 3)]
+        assert mid in top, (mid, top)
+    t = matchmat.recolor(materials.make_material("plaster_white", 64), (200, 40, 40), 1.0)
+    assert np.array(t).reshape(-1, 3).mean(0)[0] > np.array(t).reshape(-1, 3).mean(0)[2] + 60
+
+
+def test_match_endpoint_and_tint(client, render):
+    src = render["options"][0]["url"]
+    m = Image.new("L", (200, 200), 0); ImageDraw.Draw(m).rectangle((30, 30, 170, 170), fill=255)
+    r = client.post("/api/match_material", data={"source": src}, files={"mask": ("m.png", _png(m), "image/png")})
+    d = r.json(); assert r.status_code == 200 and len(d["suggestions"]) == 3 and d["target"].startswith("#")
+    ref = materials_img = Image.new("RGB", (64, 64), (150, 60, 40))
+    r = client.post("/api/match_material", data={"source": src}, files={"reference": ("r.png", _png(ref), "image/png")}); assert r.status_code == 200
+    assert client.post("/api/match_material", data={"source": src}).status_code == 400
+    r = client.post("/api/apply_texture", data={"source": src, "material_id": "plaster_white", "tint": "#cc2222"}, files={"mask": ("m.png", _png(m), "image/png")})
+    assert _wait(client, r.json()["job_id"])["status"] == "done"
+    assert client.post("/api/apply_texture", data={"source": src, "material_id": "plaster_white", "tint": "zz"}, files={"mask": ("m.png", _png(m), "image/png")}).status_code == 400
+
+
+def test_glass_scene_reflection_differs_from_sky_only():
+    from app import glass
+    im = Image.new("RGB", (240, 240), (90, 90, 95)); ImageDraw.Draw(im).rectangle((0, 215, 240, 240), fill=(40, 60, 40))
+    m = Image.new("L", im.size, 0); ImageDraw.Draw(m).rectangle((40, 100, 200, 200), fill=255)
+    a = np.array(glass.glass_effect(im, m, "day", 0.8, env="sky")).astype(int); b = np.array(glass.glass_effect(im, m, "day", 0.8, env="scene", horizon=0.55)).astype(int)
+    assert abs(a - b).sum() > 2000 and tuple(b[10, 10]) == (90, 90, 95)
+
+
+def test_sun_casts_shadow_only_on_ground_and_is_off_for_overcast():
+    from app import shadows
+    im = Image.new("RGB", (300, 300), (170, 170, 170)); d = ImageDraw.Draw(im)
+    d.rectangle((0, 0, 299, 80), fill=(80, 150, 220)); d.rectangle((100, 80, 200, 262), fill=(200, 160, 120))
+    sky = Image.new("L", im.size, 0); ImageDraw.Draw(sky).rectangle((0, 0, 299, 80), fill=255)
+    out = np.array(shadows.apply_sun(im, sky, 40, 20, 0.2, 0.9, 0.88)).astype(int)
+    before = np.array(im).astype(int)
+    assert out[285, 60:130].sum() < before[285, 60:130].sum() - 500           # shadow on the ground strip (falls left of the building)
+    assert tuple(out[10, 10]) == (80, 150, 220)                                # sky untouched
+    flat = np.array(shadows.apply_sun(im, sky, 0, 60, 1.0, 0.0, 0.88)).astype(int)
+    assert abs(flat - before).max() == 0                                        # strength 0 (overcast) changes nothing
+
+
+def test_sun_and_scatter_and_pack_endpoints(client, render):
+    src = render["options"][0]["url"]
+    r = client.post("/api/sun", data={"source": src, "style": "golden"}, files={"mask": ("m.png", _png(Image.new("L", (200, 200), 255) if False else _mask_top()), "image/png")})
+    assert _wait(client, r.json()["job_id"])["status"] == "done"
+    assert client.post("/api/sun", data={"source": src, "style": "nope"}).status_code == 400
+    assert "golden" in client.get("/api/sun_presets").json()
+    import zipfile
+    zb = io.BytesIO()
+    with zipfile.ZipFile(zb, "w") as z:
+        for i in range(2):
+            ph = Image.new("RGB", (100, 160), "white"); ImageDraw.Draw(ph).ellipse((25, 20, 75, 150), fill=(40 + 60 * i, 100, 60))
+            b = io.BytesIO(); ph.save(b, "PNG"); z.writestr(f"tree_{i}.png", b.getvalue())
+        z.writestr("readme.txt", "ignored")
+    r = client.post("/api/library/pack", data={"category": "Plants"}, files={"pack": ("p.zip", io.BytesIO(zb.getvalue()), "application/zip")})
+    assert r.status_code == 200 and len(r.json()["added"]) == 2
+    lib = client.get("/api/library").json(); assert {x["category"] for x in lib if x["id"].startswith("tree-")} == {"Plants"}
+    assert client.post("/api/library/pack", files={"pack": ("p.zip", io.BytesIO(b"nope"), "application/zip")}).status_code == 400
+    band = Image.new("L", (200, 200), 0); ImageDraw.Draw(band).rectangle((10, 120, 190, 190), fill=255)
+    r = client.post("/api/scatter", data={"source": src, "library_id": "tree-0", "count": "5", "seed": "3"}, files={"mask": ("m.png", _png(band), "image/png")})
+    j = _wait(client, r.json()["job_id"]); assert j["status"] == "done" and "placed" in j["options"][0]["label"]
+    assert client.post("/api/scatter", data={"source": src, "library_id": "zzz"}, files={"mask": ("m.png", _png(band), "image/png")}).status_code == 400
+    for x in ("tree-0", "tree-1"):
+        client.delete(f"/api/library/{x}")
+
+
+def _mask_top():
+    m = Image.new("L", (200, 200), 0); ImageDraw.Draw(m).rectangle((0, 0, 199, 40), fill=255); return m
+
+
+def test_projects_are_stored_on_the_server(client):
+    r = client.post("/api/projects", data={"name": "Moliya Family"}); assert r.json()["id"] == "moliya-family"
+    client.post("/api/projects/moliya-family/jobs", data={"job_id": "abc123"})
+    client.post("/api/projects/moliya-family/jobs", data={"job_id": "abc123"})              # no duplicates
+    p = [x for x in client.get("/api/projects").json() if x["id"] == "moliya-family"][0]; assert p["jobs"] == ["abc123"]
+    assert client.post("/api/projects", data={"name": "  "}).status_code == 400
+    assert client.post("/api/projects/nope/jobs", data={"job_id": "x"}).status_code == 404
+    client.delete("/api/projects/moliya-family"); assert not any(x["id"] == "moliya-family" for x in client.get("/api/projects").json())
+
+
+def test_client_review_link_works_without_password_and_validates(client, render, monkeypatch):
+    import app.main as M
+    src = render["options"][0]["url"]; opts = f'[{{"url":"{src}","label":"Warm dusk"}}]'
+    assert client.post("/api/review/", data={"options": "[]"}).status_code == 400
+    assert client.post("/api/review/", data={"options": '[{"url":"/outputs/../etc/passwd"}]'}).status_code == 400
+    r = client.post("/api/review/", data={"options": opts, "title": "Moliya", "input_url": render["input_url"]}); tok = r.json()["token"]
+    monkeypatch.setattr(M, "APP_PASSWORD", "secret")
+    assert client.get("/").status_code == 401 and client.post("/api/review/", data={"options": opts}).status_code == 401   # owner area locked
+    assert client.get(f"/review/{tok}").status_code == 200                                                                     # client page open
+    d = client.get(f"/api/review/{tok}").json(); assert d["title"] == "Moliya" and d["has_input"] and len(d["options"]) == 1
+    assert client.get(d["options"][0]["url"]).status_code == 200 and client.get(f"/api/review/{tok}/image/-1").status_code == 200
+    assert client.get("/outputs/" + src.split("/")[-1]).status_code == 401                                                     # raw outputs stay private
+    assert client.post(f"/api/review/{tok}/comment", data={"name": "Client", "text": "Love option 1", "option": 0}).status_code == 200
+    assert client.post(f"/api/review/{tok}/comment", data={"text": "x" * 600}).status_code == 400
+    assert client.post(f"/api/review/{tok}/vote", data={"option": 0, "voter": "Asha"}).json()["votes"] == {"Asha": 0}
+    assert client.post(f"/api/review/{tok}/vote", data={"option": 9}).status_code == 400
+    assert client.get("/api/review/doesnotexist0000000").status_code == 404
+    full = client.get(f"/api/review/{tok}").json(); assert full["comments"][0]["text"] == "Love option 1"
+
+
+def test_chained_edits_do_not_upscale_without_limit(client, render):
+    import app.main as M
+    big = Image.new("RGB", (M.MAX_EDIT_SIDE + 200, 400), "grey"); big.save(os.path.join("outputs", "bigtest.png"))
+    m = Image.new("L", big.size, 0); ImageDraw.Draw(m).rectangle((10, 10, 300, 300), fill=255)
+    r = client.post("/api/apply_texture", data={"source": "bigtest.png", "material_id": "brick_red", "upscale": "1"}, files={"mask": ("m.png", _png(m), "image/png")})
+    j = _wait(client, r.json()["job_id"]); assert j["status"] == "done"
+    assert Image.open(os.path.join("outputs", j["options"][0]["url"].split("/")[-1])).size == big.size      # not doubled
+    huge = Image.new("L", (9000, 10), 0); huge.save(os.path.join("outputs", "hugetest.png"))
+    assert client.post("/api/sky_mask", data={"source": "hugetest.png"}).status_code == 400
+    os.remove(os.path.join("outputs", "bigtest.png")); os.remove(os.path.join("outputs", "hugetest.png"))

@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 import numpy as np
 from PIL import Image, ImageFilter
 
-from . import glass as glassmod, materials, pipeline, scoring, segment, sky as skymod, warp
+from . import glass as glassmod, matchmat, materials, shadows, pipeline, scoring, segment, sky as skymod, warp
 from .presets import BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -59,7 +59,8 @@ def _cleanup_old():
 @app.middleware("http")
 async def guard(request, call_next):
     from fastapi.responses import JSONResponse, Response
-    if APP_PASSWORD:
+    public = request.url.path.startswith("/review/") or (request.url.path.startswith("/api/review/") and request.url.path != "/api/review/")
+    if APP_PASSWORD and not public:
         import base64, secrets
         ok = False
         h = request.headers.get("authorization", "")
@@ -350,11 +351,26 @@ def _start_simple_job(settings, total, stage, work):
     return {"job_id": job["id"]}
 
 
+MAX_EDIT_SIDE = 2600        # edits stop upscaling past this size so chained edits cannot explode the image
+
+
+def _maybe_up(im, upscale):
+    return pipeline.upscale(im) if upscale and max(im.size) <= MAX_EDIT_SIDE else im
+
+
 def _load_source(source: str):
     name = Path(source).name                                   # no path traversal: only files in outputs/
     if not (OUT / name).is_file() or not name.lower().endswith((".png", ".jpg", ".jpeg")):
         raise HTTPException(400, "Unknown source image")
-    return name, Image.open(OUT / name).convert("RGB")
+    try:
+        im = Image.open(OUT / name)
+        if max(im.size) > 8000:
+            raise HTTPException(400, "This image is too large to edit further. Start from a fresh render.")
+        return name, im.convert("RGB")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(400, "This image is too large or unreadable to edit. Start from a fresh render.")
 
 
 async def _read_mask(mask: UploadFile):
@@ -399,6 +415,7 @@ async def place_object(
     photo: UploadFile = File(None),        # photo of the real object (PNG with transparency is best; plain background also works)
     library_id: str = Form(""),            # or a saved object from the library
     save_as: str = Form(""),               # give a name to also save this object (cut-out) to the library
+    category: str = Form("Other"),
     anchor: str = Form("bottom"),          # bottom = stands on a floor, top = hangs from above, center
     scale: float = Form(1.0), shadow: int = Form(1), match: float = Form(0.5),
     harmonize: int = Form(1),              # 1 = light AI pass so lighting/edges blend into the scene
@@ -425,7 +442,7 @@ async def place_object(
         job["stage"] = "Cutting out and placing object"
         cut = pipeline.cutout(ph)
         if save_as.strip() and not library_id:
-            _library_save(save_as, cut)
+            _library_save(save_as, cut, category)
         comp, alpha = pipeline.composite_object(img, cut, mk, anchor, bool(shadow), max(0.0, min(match, 1.0)), scale)
         if harmonize and not pipeline.MOCK:
             job["stage"] = "Blending lighting (AI)"
@@ -434,7 +451,7 @@ async def place_object(
                                     OBJECT_NEGATIVE, engine, steps, 0, hs, [0], progress, "object")[0]
         else:
             progress(job["total"])
-        yield (pipeline.upscale(comp) if upscale else comp), 0, "Your object photo", "composited photo"
+        yield _maybe_up(comp, upscale), 0, "Your object photo", "composited photo"
     return _start_simple_job({"kind": "inpaint", "object": "photo", "anchor": anchor, "engine": engine, "source": name},
                              eff * hs + 1, "Placing object", work)
 
@@ -509,10 +526,10 @@ def _slug(name):
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or uuid.uuid4().hex[:8]
 
 
-def _library_save(name, cut):
+def _library_save(name, cut, category="Other"):
     lid = _slug(name)
     cut.save(LIBDIR / f"{lid}.png")
-    (LIBDIR / f"{lid}.json").write_text(json.dumps({"id": lid, "name": name.strip()}))
+    (LIBDIR / f"{lid}.json").write_text(json.dumps({"id": lid, "name": name.strip(), "category": category.strip()[:30] or "Other"}))
     return lid
 
 
@@ -525,14 +542,14 @@ def library_list():
         except Exception:
             continue
         if (LIBDIR / f"{d['id']}.png").is_file():
-            items.append({"id": d["id"], "name": d["name"], "url": f"/outputs/library/{d['id']}.png"})
+            items.append({"id": d["id"], "name": d["name"], "category": d.get("category", "Other"), "url": f"/outputs/library/{d['id']}.png"})
     return items
 
 
 @app.post("/api/library")
-async def library_add(name: str = Form(...), photo: UploadFile = File(...)):
+async def library_add(name: str = Form(...), photo: UploadFile = File(...), category: str = Form("Other")):
     cut = pipeline.cutout(Image.open(io.BytesIO(await photo.read())))
-    return {"id": _library_save(name, cut)}
+    return {"id": _library_save(name, cut, category)}
 
 
 @app.delete("/api/library/{lid}")
@@ -549,6 +566,7 @@ async def apply_texture(
     source: str = Form(...), mask: UploadFile = File(...), texture: UploadFile = File(None), material_id: str = Form(""),
     mode: str = Form("fit"), scale: float = Form(1.0), blend: float = Form(1.0), keep_shading: float = Form(0.8),
     upscale: int = Form(0), perspective: int = Form(0), quad: str = Form(""),
+    tint: str = Form(""), tint_strength: float = Form(0.8),
 ):
     name, img = _load_source(source)
     mk = await _read_mask(mask)
@@ -567,6 +585,11 @@ async def apply_texture(
     else:
         raise HTTPException(400, "Choose a material from the library or upload a texture image.")
     mode = mode if mode in ("fit", "tile") else "fit"
+    if tint:
+        try:
+            tc = tint.lstrip("#"); tex = matchmat.recolor(tex, tuple(int(tc[i:i + 2], 16) for i in (0, 2, 4)), max(0.0, min(tint_strength, 1.0)))
+        except Exception:
+            raise HTTPException(400, "Bad tint colour")
 
     def work(progress, job):
         if perspective:
@@ -574,7 +597,7 @@ async def apply_texture(
         else:
             out = pipeline.apply_texture(img, mk, tex, mode, scale, blend, keep_shading)
         progress(job["total"])
-        yield (pipeline.upscale(out) if upscale else out), 0, "Your texture", f"texture pasted ({'perspective' if perspective else mode})"
+        yield _maybe_up(out, upscale), 0, "Your texture", f"texture pasted ({'perspective' if perspective else mode})"
     return _start_simple_job({"kind": "inpaint", "object": "texture", "source": name}, 1, "Applying texture", work)
 
 
@@ -599,7 +622,7 @@ async def add_text(
     def work(progress, job):
         out = pipeline.add_text(img, mk, text, font, rgb, style, align)
         progress(job["total"])
-        yield (pipeline.upscale(out) if upscale else out), 0, "Text", text
+        yield _maybe_up(out, upscale), 0, "Text", text
     return _start_simple_job({"kind": "inpaint", "object": "text", "source": name}, 1, "Adding text", work)
 
 
@@ -689,7 +712,7 @@ async def api_sky_swap(
     def work(progress, job):
         out = skymod.swap_sky(img, mk, style, custom, relight)
         progress(job["total"])
-        yield (pipeline.upscale(out) if upscale else out), 0, "Sky: " + (skymod.SKIES[style][0] if custom is None else "your photo"), "sky swap"
+        yield _maybe_up(out, upscale), 0, "Sky: " + (skymod.SKIES[style][0] if custom is None else "your photo"), "sky swap"
     return _start_simple_job({"kind": "inpaint", "object": "sky", "source": name}, 1, "Swapping sky", work)
 
 
@@ -759,6 +782,7 @@ def sketchup_script(which: str = "export"):
 async def api_glass(
     source: str = Form(...), mask: UploadFile = File(...), style: str = Form("day"), reflect: float = Form(0.4),
     glow: float = Form(0.0), bloom: float = Form(0.5), upscale: int = Form(0),
+    env: str = Form("sky"), horizon: float = Form(0.6),
 ):
     name, img = _load_source(source)
     mk = await _read_mask(mask)
@@ -767,9 +791,9 @@ async def api_glass(
     reflect, glow, bloom = (max(0.0, min(v, 1.0)) for v in (reflect, glow, bloom))
 
     def work(progress, job):
-        out = glassmod.glass_effect(img, mk, style, reflect, glow, bloom)
+        out = glassmod.glass_effect(img, mk, style, reflect, glow, bloom, env=env if env in ('sky', 'scene') else 'sky', horizon=horizon)
         progress(job["total"])
-        yield (pipeline.upscale(out) if upscale else out), 0, "Glass", f"glass reflect {reflect} glow {glow}"
+        yield _maybe_up(out, upscale), 0, "Glass", f"glass reflect {reflect} glow {glow}"
     return _start_simple_job({"kind": "inpaint", "object": "glass", "source": name}, 1, "Glass & lighting", work)
 
 
@@ -859,3 +883,270 @@ def sheet(job_id: str, index: int):
     d.text((60, H - 50), "AI concept for presentation. Final materials and geometry per the 3D model.", fill=(130, 130, 130), font=font(18))
     buf = io.BytesIO(); pg.save(buf, "PDF", resolution=150)
     return Response(buf.getvalue(), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="concept_{job_id}_{index}.pdf"'})
+
+
+# ---------- auto material match ----------
+@app.post("/api/match_material")
+async def api_match_material(source: str = Form(...), mask: UploadFile = File(None), reference: UploadFile = File(None)):
+    """Rank library materials against a reference photo of a material, or against the selected surface."""
+    try:
+        if reference is not None and reference.filename:
+            tgt_img = Image.open(io.BytesIO(await reference.read())).convert("RGB"); d = matchmat.describe(tgt_img)
+        else:
+            name, img = _load_source(source)
+            if mask is None or not mask.filename:
+                raise HTTPException(400, "Select a surface (or upload a reference photo of the material) first.")
+            mk = await _read_mask(mask); d = matchmat.describe(img, mk)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    lab = np.array([[d["lab"]]], np.float32).astype(np.uint8)
+    import cv2
+    rgb = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)[0, 0]
+    labels = {m["id"]: m["label"] for m in materials.catalog()}
+    return {"target": "#%02x%02x%02x" % tuple(int(v) for v in rgb),
+            "suggestions": [{"id": k, "label": labels.get(k, k), "score": sc, "delta_e": de} for k, sc, de in matchmat.suggest(d, 3)]}
+
+
+# ---------- sun & shadows ----------
+@app.get("/api/sun_presets")
+def sun_presets():
+    return {k: {"azimuth": v[0], "elevation": v[1], "softness": v[2], "strength": v[3]} for k, v in shadows.SUN_BY_SKY.items()}
+
+
+@app.post("/api/sun")
+async def api_sun(
+    source: str = Form(...), style: str = Form(""), azimuth: float = Form(35), elevation: float = Form(55),
+    softness: float = Form(0.3), strength: float = Form(0.5), ground_y: float = Form(0.88), light: float = Form(0.5),
+    mask: UploadFile = File(None), upscale: int = Form(0),
+):
+    """Cast the building's shadow on the ground and light the facade to suit the sky. `style` loads that sky's defaults."""
+    name, img = _load_source(source)
+    tint = (255, 248, 235)
+    if style:
+        if style not in shadows.SUN_BY_SKY:
+            raise HTTPException(400, "Unknown sky style")
+        azimuth, elevation, softness, strength, tint = shadows.SUN_BY_SKY[style]
+    if mask is not None and mask.filename:
+        sk = await _read_mask(mask)
+    else:
+        sk, _ = segment.auto_sky(img, 5)
+
+    def work(progress, job):
+        out = shadows.apply_sun(img, sk, azimuth, elevation, softness, strength, ground_y, light, tint)
+        progress(job["total"])
+        yield _maybe_up(out, upscale), 0, "Sun & shadows", f"sun az {azimuth:g} el {elevation:g}"
+    return _start_simple_job({"kind": "inpaint", "object": "sun", "source": name}, 1, "Casting shadows", work)
+
+
+# ---------- library: categories, packs, scatter ----------
+import zipfile as _zip
+
+
+@app.post("/api/library/pack")
+async def library_pack(pack: UploadFile = File(...), category: str = Form("Other")):
+    """Import a zip of PNG/JPG photos (trees, people, cars...) as cut-outs. Max 40 images, 8 MB each."""
+    data = await pack.read()
+    try:
+        z = _zip.ZipFile(io.BytesIO(data))
+    except Exception:
+        raise HTTPException(400, "Upload a .zip file of images")
+    added = []
+    for info in z.infolist()[:200]:
+        n = Path(info.filename).name
+        if info.is_dir() or not n.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) or info.file_size > 8 * 1024 * 1024:
+            continue
+        if len(added) >= 40:
+            break
+        try:
+            cut = pipeline.cutout(Image.open(io.BytesIO(z.read(info))))
+            added.append(_library_save(Path(n).stem.replace("_", " "), cut, category))
+        except Exception:
+            continue
+    if not added:
+        raise HTTPException(400, "No usable images found in the zip")
+    return {"added": added}
+
+
+@app.post("/api/scatter")
+async def api_scatter(
+    source: str = Form(...), mask: UploadFile = File(...), library_id: str = Form(...), count: int = Form(6),
+    min_height: float = Form(0.05), max_height: float = Form(0.12), seed: int = Form(-1), shadow: int = Form(1),
+    flip: int = Form(1), match: float = Form(0.5),
+):
+    """Place several copies of a library object inside the painted area. Objects lower in the area are drawn larger
+    (depth-aware scale) and nearer ones are drawn on top."""
+    name, img = _load_source(source)
+    mk = await _read_mask(mask)
+    lf = LIBDIR / f"{Path(library_id).name}.png"
+    if not lf.is_file():
+        raise HTTPException(400, "Unknown library object")
+    count = max(1, min(count, 40))
+    lo, hi = sorted((max(0.02, min(min_height, 0.6)), max(0.02, min(max_height, 0.6))))
+    cut = Image.open(lf).convert("RGBA")
+
+    def work(progress, job):
+        import random as _r
+        from PIL import ImageOps, ImageDraw
+        rnd = _r.Random(seed if seed >= 0 else None)
+        m = np.array(mk.resize(img.size)) > 127
+        ys, xs = np.where(m)
+        y0, y1 = int(ys.min()), int(ys.max())
+        pts = sorted(((int(xs[i]), int(ys[i])) for i in rnd.sample(range(len(xs)), min(count * 3, len(xs)))), key=lambda p: p[1])
+        pts = pts[:count] if len(pts) <= count else sorted(rnd.sample(pts, count), key=lambda p: p[1])
+        out = img
+        for x, y in pts:
+            t = (y - y0) / max(y1 - y0, 1)
+            h = int(img.height * (lo + (hi - lo) * t))
+            ar = cut.width / max(cut.height, 1); w = max(4, int(h * ar))
+            ob = ImageOps.mirror(cut) if (flip and rnd.random() < 0.5) else cut
+            box = Image.new("L", img.size, 0)
+            ImageDraw.Draw(box).rectangle((x - w // 2, y - h, x + w // 2, y), fill=255)
+            out, _ = pipeline.composite_object(out, ob, box, "bottom", bool(shadow), max(0.0, min(match, 1.0)), 1.0)
+            progress(job["total"] / max(len(pts), 1))
+        yield out, 0, f"{len(pts)} placed", "scatter"
+    return _start_simple_job({"kind": "inpaint", "object": "scatter", "source": name}, 1, "Placing objects", work)
+
+
+# ---------- server-side projects ----------
+PROJDIR = OUT / "projects"; PROJDIR.mkdir(exist_ok=True)
+
+
+def _proj_read(pid):
+    f = PROJDIR / f"{Path(pid).name}.json"
+    if not f.is_file():
+        raise HTTPException(404, "Unknown project")
+    return json.loads(f.read_text())
+
+
+def _proj_write(d):
+    (PROJDIR / f"{d['id']}.json").write_text(json.dumps(d))
+
+
+@app.get("/api/projects")
+def projects_list():
+    out = []
+    for f in sorted(PROJDIR.glob("*.json"), key=lambda p: p.stat().st_mtime):
+        try:
+            out.append(json.loads(f.read_text()))
+        except Exception:
+            pass
+    return out
+
+
+@app.post("/api/projects")
+def projects_create(name: str = Form(...), notes: str = Form("")):
+    name = name.strip()[:80]
+    if not name:
+        raise HTTPException(400, "Give the project a name")
+    pid = _slug(name)
+    if (PROJDIR / f"{pid}.json").exists():
+        return _proj_read(pid)
+    d = {"id": pid, "name": name, "notes": notes[:2000], "created": time.time(), "jobs": []}
+    _proj_write(d); return d
+
+
+@app.post("/api/projects/{pid}/jobs")
+def projects_add_job(pid: str, job_id: str = Form(...)):
+    d = _proj_read(pid)
+    if job_id not in d["jobs"]:
+        d["jobs"].append(job_id[:40])
+    _proj_write(d); return d
+
+
+@app.post("/api/projects/{pid}/notes")
+def projects_notes(pid: str, notes: str = Form("")):
+    d = _proj_read(pid); d["notes"] = notes[:2000]; _proj_write(d); return d
+
+
+@app.delete("/api/projects/{pid}")
+def projects_delete(pid: str):
+    (PROJDIR / f"{Path(pid).name}.json").unlink(missing_ok=True)
+    return {"ok": True}
+
+
+# ---------- client review links ----------
+REVDIR = OUT / "reviews"; REVDIR.mkdir(exist_ok=True)
+
+
+def _rev_read(token):
+    f = REVDIR / f"{Path(token).name}.json"
+    if not f.is_file() or len(Path(token).name) != 20:
+        raise HTTPException(404, "This review link does not exist")
+    return json.loads(f.read_text())
+
+
+def _rev_write(d):
+    (REVDIR / f"{d['token']}.json").write_text(json.dumps(d))
+
+
+@app.post("/api/review/")
+async def review_create(title: str = Form("Facade concepts"), options: str = Form(...), input_url: str = Form(""), intro: str = Form("")):
+    """options: JSON list of {url,label}. Creates an unguessable link a client can open without the password."""
+    try:
+        opts = json.loads(options)
+        assert isinstance(opts, list) and 1 <= len(opts) <= 12
+    except Exception:
+        raise HTTPException(400, "Send 1-12 options as JSON")
+    clean = []
+    for o in opts:
+        fn = Path(str(o.get("url", ""))).name
+        if not (OUT / fn).is_file() or not fn.lower().endswith((".png", ".jpg", ".jpeg")):
+            raise HTTPException(400, "Unknown image in options")
+        clean.append({"file": fn, "label": str(o.get("label", ""))[:80]})
+    inp = Path(input_url).name if input_url else ""
+    d = {"token": uuid.uuid4().hex[:20], "title": title[:120], "intro": intro[:1000], "options": clean,
+         "input": inp if inp and (OUT / inp).is_file() else "", "comments": [], "votes": {}, "created": time.time()}
+    _rev_write(d)
+    return {"token": d["token"], "url": f"/review/{d['token']}"}
+
+
+@app.get("/review/{token}")
+def review_page(token: str):
+    _rev_read(token)
+    return FileResponse(ROOT / "static" / "review.html")
+
+
+@app.get("/api/review/{token}")
+def review_data(token: str):
+    d = _rev_read(token)
+    return {"title": d["title"], "intro": d["intro"], "has_input": bool(d["input"]),
+            "options": [{"label": o["label"], "url": f"/api/review/{token}/image/{i}"} for i, o in enumerate(d["options"])],
+            "comments": d["comments"][-100:], "votes": d["votes"]}
+
+
+@app.get("/api/review/{token}/image/{i}")
+def review_image(token: str, i: int):
+    d = _rev_read(token)
+    if i == -1 and d["input"]:
+        return FileResponse(OUT / d["input"])
+    if not (0 <= i < len(d["options"])):
+        raise HTTPException(404, "No such image")
+    return FileResponse(OUT / d["options"][i]["file"])
+
+
+_rev_lock = threading.Lock()
+
+
+@app.post("/api/review/{token}/comment")
+def review_comment(token: str, name: str = Form("Client"), text: str = Form(...), option: int = Form(-1)):
+    text = text.strip()
+    if not text or len(text) > 500:
+        raise HTTPException(400, "Write a comment (up to 500 characters)")
+    with _rev_lock:
+        d = _rev_read(token)
+        if len(d["comments"]) >= 200:
+            raise HTTPException(400, "Too many comments on this link")
+        d["comments"].append({"name": name.strip()[:40] or "Client", "text": text, "option": option, "time": time.time()})
+        _rev_write(d)
+    return {"ok": True}
+
+
+@app.post("/api/review/{token}/vote")
+def review_vote(token: str, option: int = Form(...), voter: str = Form("Client")):
+    with _rev_lock:
+        d = _rev_read(token)
+        if not (0 <= option < len(d["options"])):
+            raise HTTPException(400, "No such option")
+        d["votes"][voter.strip()[:40] or "Client"] = option
+        _rev_write(d)
+    return {"ok": True, "votes": d["votes"]}
