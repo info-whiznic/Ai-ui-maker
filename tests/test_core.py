@@ -815,3 +815,12 @@ def test_place_spots_and_style_from_image(client):
     sty = Image.new("RGB", (300, 300), (60, 120, 200)); ImageDraw.Draw(sty).rectangle((60, 100, 240, 300), fill=(196, 120, 80))
     d = client.post("/api/style_from_image", files={"image": ("s.png", _png(sty), "image/png")}).json()
     assert "sky" in d["prompt"] and len(d["palette"]) >= 2 and "terracotta" in d["prompt"].lower() or "brown" in d["prompt"].lower() or "orange" in d["prompt"].lower()
+
+
+def test_style_from_board(client):
+    def pic(wall):
+        im = Image.new("RGB", (300, 300), (70, 130, 210)); ImageDraw.Draw(im).rectangle((60, 90, 240, 300), fill=wall); return _png(im)
+    files = [("images", ("a.png", pic((200, 150, 110)), "image/png")), ("images", ("b.png", pic((205, 155, 115)), "image/png")), ("images", ("c.png", pic((60, 160, 90)), "image/png"))]
+    d = client.post("/api/style_from_board", files=files).json()
+    assert d["count"] == 3 and 0 <= d["best_index"] < 3 and d["best_index"] in (0, 1) and "sky" in d["prompt"]      # the odd green one is not "typical"
+    assert client.post("/api/style_from_board", files=files[:1]).status_code == 400

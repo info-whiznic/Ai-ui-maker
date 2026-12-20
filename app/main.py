@@ -1554,3 +1554,17 @@ async def api_style_from_image(image: UploadFile = File(...)):
     except Exception:
         raise HTTPException(400, "Could not read that picture")
     return presetmod.describe_image(im)
+
+
+@app.post("/api/style_from_board")
+async def api_style_from_board(images: list[UploadFile] = File(...)):
+    """Several pictures of the same kind of architecture (saved pins, photos) -> one merged style + the most typical picture."""
+    ims = []
+    for f in images[:12]:
+        try:
+            ims.append(Image.open(io.BytesIO(await f.read())).convert("RGB"))
+        except Exception:
+            continue
+    if len(ims) < 2:
+        raise HTTPException(400, "Choose at least two readable pictures.")
+    return presetmod.describe_board(ims)

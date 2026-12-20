@@ -337,16 +337,36 @@ def describe_image(im):
         n = color_name(h)
         if n not in names: names.append(n)
     sky_frac = float(sky.mean()); gf = float(green.mean()); br = float(a.mean() / 255)
+    d = {"walls": names[:3]}
     parts = ["building facade with " + ", ".join(names[:3]) + " walls"]
     if sky_frac > 0.04:
-        sk = a[sky].reshape(-1, 3).mean(0); parts.append("warm sunset sky" if sk[0] > sk[2] + 8 else "deep blue sky" if sk[2] > 150 and br < 0.62 else "bright blue daytime sky")
-    parts.append("lush trees and greenery around" if gf > 0.12 else "some greenery" if gf > 0.04 else "minimal planting")
-    parts.append("night lighting with glowing windows" if br < 0.28 else "soft low-key lighting" if br < 0.4 else "bright natural daylight")
+        sk = a[sky].reshape(-1, 3).mean(0); d["sky"] = "warm sunset sky" if sk[0] > sk[2] + 8 else "deep blue sky" if sk[2] > 150 and br < 0.62 else "bright blue daytime sky"; parts.append(d["sky"])
+    d["green"] = "lush trees and greenery around" if gf > 0.12 else "some greenery" if gf > 0.04 else "minimal planting"; parts.append(d["green"])
+    d["light"] = "night lighting with glowing windows" if br < 0.28 else "soft low-key lighting" if br < 0.4 else "bright natural daylight"; parts.append(d["light"])
     g = cv2.GaussianBlur(cv2.cvtColor(a, cv2.COLOR_RGB2GRAY), (0, 0), 1.2); e = (cv2.Canny(g, 60, 150) > 0).astype(np.float32)
     sym = float((e * e[:, ::-1]).sum() / max(1.0, e.sum()))
-    parts.append("strongly symmetrical facade" if sym > 0.16 else "asymmetrical composition")
+    d["sym"] = "strongly symmetrical facade" if sym > 0.16 else "asymmetrical composition"; parts.append(d["sym"])
     ev = (np.abs(cv2.Sobel(g, cv2.CV_32F, 1, 0)) > 50).astype(np.float32).mean(); eh = (np.abs(cv2.Sobel(g, cv2.CV_32F, 0, 1)) > 50).astype(np.float32).mean()
-    if ev > 1.5 * eh: parts.append("strong vertical fins and tall narrow elements")
-    elif eh > 1.5 * ev: parts.append("strong horizontal bands and slabs")
+    if ev > 1.5 * eh: d["dir"] = "strong vertical fins and tall narrow elements"; parts.append(d["dir"])
+    elif eh > 1.5 * ev: d["dir"] = "strong horizontal bands and slabs"; parts.append(d["dir"])
     parts.append("photorealistic architectural exterior render")
-    return {"label": "From picture", "prompt": ", ".join(parts), "palette": hexes, "notes": "Measured from the picture: colours, sky, greenery, brightness, symmetry and line direction. Add materials and shapes you can see, then save."}
+    return {"label": "From picture", "prompt": ", ".join(parts), "palette": hexes, "parts": d, "notes": "Measured from the picture: colours, sky, greenery, brightness, symmetry and line direction. Add materials and shapes you can see, then save."}
+
+
+def describe_board(images):
+    """Merge several pictures of the same kind of architecture (e.g. pins you saved) into one style description.
+    Keeps what most of the pictures agree on, and picks the most typical picture to use as the reference."""
+    import numpy as np
+    from collections import Counter
+    ds = [describe_image(im.copy()) for im in images]
+    names = Counter(n for d in ds for n in d["parts"]["walls"]); walls = [n for n, _ in names.most_common(4)]
+    def vote(key):
+        c = Counter(d["parts"][key] for d in ds if key in d["parts"])
+        return c.most_common(1)[0][0] if c and c.most_common(1)[0][1] * 2 >= len(ds) else None
+    parts = ["building facade with " + ", ".join(walls[:3]) + " walls"] + [v for v in (vote("sky"), vote("green"), vote("light"), vote("sym"), vote("dir")) if v] + ["photorealistic architectural exterior render"]
+    def rgb(h): return np.array([int(h[i:i + 2], 16) for i in (1, 3, 5)], float)
+    pals = [np.array([rgb(h) for h in d["palette"][:3]]).mean(0) for d in ds]; mean = np.mean(pals, 0)
+    best = int(np.argmin([np.linalg.norm(p - mean) for p in pals]))
+    return {"label": "From board", "prompt": ", ".join(parts), "palette": ds[best]["palette"], "best_index": best, "count": len(ds),
+            "agreement": {k: sum(1 for d in ds if d["parts"].get(k) == vote(k)) for k in ("sky", "green", "light", "sym") if vote(k)},
+            "notes": f"Merged {len(ds)} pictures: only what most of them agree on is kept. Picture {best + 1} is the most typical one."}
