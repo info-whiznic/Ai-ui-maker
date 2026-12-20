@@ -14,6 +14,8 @@ with **Stable Diffusion + ControlNet** (canny edges and/or depth keep the geomet
   - *Structure %*: Canny edges of your model vs the output, F1 with a 2px tolerance, measured only around the building. ~100 = identical layout, 55-70 = good render, under 35 = geometry drifted. (Self = 100, good render = 63, a different building = 24, noise = 4.)
   - *Color %*: dominant-colour (Lab) distance between the output and your reference photo (inside each painted region when regions are used). Shows n/a when no reference is given. dE 0 = 100%, dE 50+ = 0%.
   Scores are relative guides for comparing options, not a pixel-exact "match percentage".
+- **Depth map**: Canny + Depth together hold the 3D layout (balcony overhang, recessed ground floor). Both maps are shown in the UI after a render. See `examples/depth_map.png`.
+- **Upscale 2x** (on by default): Swin2SR super-resolution, tiled so big images fit in memory; left = plain enlargement, right = upscaled: `examples/upscale_before_after.png`. Change the model with `SR_MODEL`.
 - **Refine**: click "Refine this" on an option to lock its seed, edit the prompt, and re-render the same composition.
 
 ## Run

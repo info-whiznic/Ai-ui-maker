@@ -49,6 +49,7 @@ async def generate(
     ref_1: UploadFile = File(None), mask_1: UploadFile = File(None), scale_1: float = Form(0.7),
     ref_2: UploadFile = File(None), mask_2: UploadFile = File(None), scale_2: float = Form(0.7),
     ref_3: UploadFile = File(None), mask_3: UploadFile = File(None), scale_3: float = Form(0.7),
+    upscale: int = Form(1),             # 1 = 2x super-resolution after rendering (sharper)
     autocrop: int = Form(1),            # 1 = crop to a portrait around the building (like the reference render)
     custom: str = Form("{}"),           # JSON: colours / textures / extras per building part
     engine: str = Form("sd15"),         # sd15 | sdxl
@@ -98,6 +99,7 @@ async def generate(
                 "control_scale": control_scale, "seed": seed, "custom": custom, "ref_scale": ref_scale,
                 "used_reference": ref_img is not None, "regions": len(regions)}
     eff_steps = steps or pipeline.ENGINES[engine]["steps"]
+    settings["upscale"] = upscale
     job = {"id": uuid.uuid4().hex[:10], "source_id": sid, "status": "queued", "done": 0.0,
            "total": float(len(keys) * per_preset * eff_steps), "options": [], "control_maps": {},
            "error": None, "cancel": False, "created": time.time(), "started": None,
@@ -105,12 +107,12 @@ async def generate(
     JOBS[job["id"]] = job
     threading.Thread(target=_run_job, daemon=True, args=(
         job, src, keys, prompt, custom_txt, negative, mode_list, per_preset, seed, steps, guidance,
-        control_scale, engine, ref_img, regions, ref_scale)).start()
+        control_scale, engine, ref_img, regions, ref_scale, upscale)).start()
     return {"job_id": job["id"], "source_id": sid}
 
 
 def _run_job(job, src, keys, prompt, custom_txt, negative, mode_list, per_preset, seed, steps, guidance,
-             control_scale, engine, ref_img, regions, ref_scale):
+             control_scale, engine, ref_img, regions, ref_scale, upscale=0):
     sid = job["source_id"]
 
     def progress(n):
@@ -138,9 +140,13 @@ def _run_job(job, src, keys, prompt, custom_txt, negative, mode_list, per_preset
                     name = f"{sid}_{key}_{sd}_{uuid.uuid4().hex[:6]}.png"
                     im.save(OUT / name)
                     col, col_detail = scoring.color_score(im, ref_img, regions)
+                    struct = scoring.structure_score(src, im)      # scored before upscaling (same grid as the control map)
+                    if upscale:
+                        job["stage"] = "Upscaling 2x"
+                        im = pipeline.upscale(im)
                     job["options"].append({"preset": key, "label": PRESETS[key]["label"], "seed": sd,
                                            "url": f"/outputs/{name}", "prompt": full,
-                                           "structure": scoring.structure_score(src, im),
+                                           "structure": struct,
                                            "color": col, "color_detail": col_detail})
         job["status"], job["done"], job["stage"] = "done", job["total"], "Finished"
     except InterruptedError:

@@ -29,6 +29,7 @@ details{margin-top:12px;background:#12141a;border:1px solid #333845;border-radiu
 h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 .sc{display:flex;gap:8px;margin:6px 0 2px}.sc div{flex:1;background:#12141a;border-radius:8px;padding:6px 8px}.sc small{display:block;color:#9aa0ac;font-size:10px;text-transform:uppercase;letter-spacing:.05em}
 .sc b{font-size:18px}.sc i{display:block;height:4px;border-radius:9px;background:#2b2f38;margin-top:4px;overflow:hidden}.sc i u{display:block;height:100%}
+.maps{display:flex;gap:10px;margin:0 0 14px}.maps figure{width:150px}.maps figcaption{padding:5px 8px;font-size:11px}
 </style></head><body>
 <aside>
 <h1>AI Facade Render Maker <span id="mock" class="badge" hidden>MOCK</span></h1>
@@ -48,6 +49,7 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 <label>3 · Options the AI should propose</label><div class="chips" id="presets"></div>
 <div class="row"><div><label>Variations / option</label><input type="number" id="per" value="1" min="1" max="4"></div>
 <div><label>Seed (-1 random)</label><input type="number" id="seed" value="-1"></div></div>
+<label><input type=checkbox id="upscale" checked style="width:auto"> Upscale 2× (sharper, slower)</label>
 <label><input type=checkbox id="autocrop" checked style="width:auto"> Auto-crop to building (portrait)</label>
 <label>Engine</label><select id="engine"></select>
 <label>Control type</label><select id="modes"><option value="canny">Canny edges (sharp geometry)</option><option value="depth">Depth (softer, more freedom)</option><option value="canny,depth">Canny + Depth (best fidelity)</option></select>
@@ -64,7 +66,8 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 <span style="font-size:12px;color:#9aa0ac">Size</span><input type="range" id="bs" min="5" max="120" value="40" style="width:110px">
 <button class="sec" onclick="clearSlot()">Clear area</button></div><canvas id="cv"></canvas>
 <div style="font-size:12px;color:#9aa0ac;margin-top:4px">Painting for: <b id="curslot"></b></div></div>
-<div id="input"></div><div class="pair" id="out"></div>
+<div id="input"></div><div class="maps" id="maps"></div>
+<div class="pair" id="out"></div>
 <h2>History</h2><div id="hist"><span style="font-size:12px">No renders yet.</span></div></main>
 <script>
 const $=id=>document.getElementById(id);let sourceId="";
@@ -113,10 +116,10 @@ async function run(seedOverride,promptOverride,presetsOverride){
  if(f&&!sourceId)fd.append('image',f);else if(sourceId)fd.append('source_id',sourceId);else return alert('Choose an input image first');
  fd.append('prompt',promptOverride??$('prompt').value);fd.append('negative',$('neg').value);
  fd.append('presets',presetsOverride??[...document.querySelectorAll('#presets input:checked')].map(i=>i.value).join(','));
- fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());fd.append('autocrop',$('autocrop').checked?1:0);
+ fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());fd.append('upscale',$('upscale').checked?1:0);fd.append('autocrop',$('autocrop').checked?1:0);
  const rf=$('ref').files[0];if(rf&&!refId)fd.append('reference',rf);fd.append('use_ref',rf&&$('useref').checked?1:0);fd.append('ref_scale',$('rs').value);fd.append('steps',$('steps').value);
  fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);
- await addRegions(fd);$('go').disabled=true;$('out').innerHTML='';
+ await addRegions(fd);$('go').disabled=true;$('out').innerHTML='';$('maps').innerHTML='';
  try{const r=await fetch('/api/generate',{method:'POST',body:fd});if(!r.ok)throw new Error(await r.text());
   const d=await r.json();sourceId=d.source_id;if($('ref').files[0])refId=true;await track(d.job_id)}
  catch(e){$('status').textContent='Error: '+e.message}finally{$('go').disabled=false}}
@@ -133,6 +136,7 @@ async function track(id){curJob=id;$('prog').hidden=false;$('pcancel').disabled=
   $('pstage').innerHTML=j.status==='queued'?`<b>Queued</b> · position ${j.queue_position}`:`<b>${j.stage}</b>`;
   $('pcount').textContent=`${j.options.length} image(s) ready · step ${Math.round(j.done)}/${Math.round(j.total)}`;
   $('peta').textContent=j.status==='running'?(pct>.03?`Elapsed ${fmt(j.elapsed)} · ~${fmt(j.elapsed/pct*(1-pct))} left`:`Elapsed ${fmt(j.elapsed)} (first run downloads models)`):(j.status==='queued'?'Waiting for the GPU…':`Took ${fmt(j.elapsed)}`);
+  if(j.control_maps&&Object.keys(j.control_maps).length)$('maps').innerHTML=Object.entries(j.control_maps).map(([k,u])=>`<figure title="What ControlNet sees"><a href="${u}" target=_blank><img src="${u}"></a><figcaption><b>${k==='canny'?'Edge map':'Depth map'}</b> · guides the render</figcaption></figure>`).join('');
   if(j.options.length!==shown){shown=j.options.length;$('out').innerHTML=cards(j.options)}
   if(['done','error','cancelled'].includes(j.status)){
    $('status').textContent=j.status==='done'?`${j.options.length} options ready. Pick one, then "Refine" to keep its composition and change the prompt.`:j.status==='cancelled'?'Cancelled.':'Error: '+j.error;

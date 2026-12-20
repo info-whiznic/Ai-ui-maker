@@ -69,7 +69,7 @@ def depth_map(img: Image.Image) -> Image.Image:
     if _depth_estimator is None:
         from transformers import pipeline
         _depth_estimator = pipeline("depth-estimation", model="Intel/dpt-hybrid-midas")
-    d = np.array(_depth_estimator(img)["depth"])
+    d = np.array(_depth_estimator(img)["depth"]).astype(np.float32)  # float: uint8 math overflows on NumPy 2
     d = (255 * (d - d.min()) / (d.max() - d.min() + 1e-6)).astype(np.uint8)
     return Image.fromarray(np.stack([d] * 3, -1))
 
@@ -175,3 +175,36 @@ def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
                  callback_on_step_end=lambda _p, _i, _t, kw: (progress(1), kw)[1], **extra)
         images.append(r.images[0])
     return maps, images, seeds
+
+
+_sr = {}
+SR_MODEL = os.getenv("SR_MODEL", "caidas/swin2SR-classical-sr-x2-64")
+
+
+def upscale(img: Image.Image, tile=256, pad=16) -> Image.Image:
+    """2x super-resolution (Swin2SR), tiled so large images fit in memory. MOCK: plain resize."""
+    if MOCK:
+        return img.resize((img.width * 2, img.height * 2), Image.LANCZOS)
+    import torch
+    from transformers import Swin2SRForImageSuperResolution, Swin2SRImageProcessor
+    if not _sr:
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        _sr.update(proc=Swin2SRImageProcessor.from_pretrained(SR_MODEL), dev=dev,
+                   model=Swin2SRForImageSuperResolution.from_pretrained(SR_MODEL).eval().to(dev))
+    proc, model, dev = _sr["proc"], _sr["model"], _sr["dev"]
+    sc = model.config.upscale
+    img = img.convert("RGB")
+    W, H = img.size
+    out = Image.new("RGB", (W * sc, H * sc))
+    for y in range(0, H, tile):
+        for x in range(0, W, tile):
+            x0, y0, x1, y1 = max(x - pad, 0), max(y - pad, 0), min(x + tile + pad, W), min(y + tile + pad, H)
+            px = proc(img.crop((x0, y0, x1, y1)), return_tensors="pt")["pixel_values"].to(dev)
+            with torch.no_grad():
+                r = model(pixel_values=px).reconstruction.squeeze(0).clamp(0, 1).cpu()
+            t = Image.fromarray((r.permute(1, 2, 0).numpy() * 255).round().astype("uint8"))
+            t = t.crop((0, 0, (x1 - x0) * sc, (y1 - y0) * sc))              # drop the model's padding
+            cx, cy = (x - x0) * sc, (y - y0) * sc
+            cw, ch = min(tile, W - x) * sc, min(tile, H - y) * sc
+            out.paste(t.crop((cx, cy, cx + cw, cy + ch)), (x * sc, y * sc))
+    return out
