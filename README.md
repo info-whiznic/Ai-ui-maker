@@ -28,6 +28,17 @@ with **Stable Diffusion + ControlNet** (canny edges and/or depth keep the geomet
 - **Before/after slider**, **favourites (star) + side-by-side compare**, and **saved setups** (palette, styles, materials, settings; stored in your browser).
 - **Refine**: click "Refine this" on an option to lock its seed, edit the prompt, and re-render the same composition.
 
+## Select, swap and export tools (no AI needed)
+
+![click-select, material, sky swap on a real SketchUp screenshot](examples/select_material_sky.png)
+
+- **Click-to-select surfaces.** In the Objects editor or the Regions editor press *Select surface* and click a wall, gate or glass. *Tolerance* grabs nearby shades, *merge* bridges thin outlines and window bars, *all similar areas* picks every wall facet at once; *Deselect surface* subtracts. Works on flat SketchUp-style colours; on photoreal renders with strong gradients raise tolerance or finish with the brush.
+- **Material library.** 19 generated materials (plaster, concrete, brick, wood, stone, travertine, marble, tile, jaali screen) plus your own saved textures. Select a surface, pick a material, press Apply: pasted exactly, keeping the scene's light and shadow. It is a flat tile, not perspective-corrected, so use it on mostly frontal faces.
+- **Sky and environment swap.** Sky is detected automatically (smooth area connected to the top edge, checked against the sky colour at the image sides) and replaced by a clear day, dusk, golden hour, overcast or night sky, or your own sky photo; the building is relit to match (strength slider). It does not add reflections in the glass.
+- **Auto-tune.** Set *Auto-tune* to try 3 or 5 candidates per wanted image (different seeds plus slightly different structure/reference strength). Each is scored (mean of structure and colour match) and only the best is kept, labelled "best of N". It multiplies render time by N, so it is meant for a GPU or Colab.
+- **SketchUp export script.** `tools/sketchup_export.rb` (also at `/api/sketchup_script`) adds *Extensions > AI Facade Export*: sharp PNGs of the current view or every Scene, optional straight-on front elevation, shadows off. Syntax-checked only; I could not run it inside SketchUp.
+- **Easier to use.** The sidebar starts in simple mode (advanced controls behind a checkbox), a 3-step guide, drag-and-drop or paste an image, Ctrl+Enter to generate, and *Quick draft* for a fast low-quality preview.
+
 ## Run
 ```bash
 pip install -r requirements.txt

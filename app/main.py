@@ -5,7 +5,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageFilter
 
-from . import pipeline, scoring
+from . import materials, pipeline, scoring, segment, sky as skymod
 from .presets import BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -120,6 +120,7 @@ async def generate(
     guidance: float = Form(0),
     control_scale: float = Form(1.0),
     seed: int = Form(-1),               # fixed seed => keep the same composition while editing prompt
+    tune: int = Form(1),                # auto-tune: try this many candidates per wanted image, keep the best-scoring
 ):
     if image is not None and image.filename:
         sid = uuid.uuid4().hex[:10]
@@ -153,6 +154,7 @@ async def generate(
     mode_list = [m for m in modes.split(",") if m in ("canny", "depth")] or ["canny"]
     keys = [p for p in presets.split(",") if p in PRESETS] or ["dusk"]
     per_preset = max(1, min(per_preset, 4))
+    tune = max(1, min(tune, 6))
     try:
         custom_dict = json.loads(custom or "{}")
         build_custom(custom_dict)                      # validate
@@ -163,23 +165,54 @@ async def generate(
     settings = {"prompt": prompt, "negative": negative, "presets": ",".join(keys), "combos": ",".join(c for c in combo_keys if c), "per_preset": per_preset,
                 "modes": ",".join(mode_list), "engine": engine, "steps": steps, "guidance": guidance,
                 "control_scale": control_scale, "seed": seed, "custom": custom, "ref_scale": ref_scale,
-                "used_reference": ref_img is not None, "regions": len(regions)}
+                "used_reference": ref_img is not None, "regions": len(regions), "tune": tune}
     eff_steps = steps or pipeline.ENGINES[engine]["steps"]
     settings["upscale"] = upscale
     job = {"id": uuid.uuid4().hex[:10], "source_id": sid, "status": "queued", "done": 0.0,
-           "total": float(len(keys) * len(combo_keys) * per_preset * eff_steps), "options": [], "control_maps": {},
+           "total": float(len(keys) * len(combo_keys) * per_preset * tune * eff_steps), "options": [], "control_maps": {},
            "error": None, "cancel": False, "created": time.time(), "started": None,
            "finished": None, "settings": settings, "stage": "Waiting for GPU",
            "input_url": f"/outputs/{sid}_crop.png"}
     JOBS[job["id"]] = job; _persist(job)
     threading.Thread(target=_run_job, daemon=True, args=(
         job, src, keys, prompt, custom_dict, combo_keys, negative, mode_list, per_preset, seed, steps, guidance,
-        control_scale, engine, ref_img, regions, ref_scale, upscale)).start()
+        control_scale, engine, ref_img, regions, ref_scale, upscale, tune)).start()
     return {"job_id": job["id"], "source_id": sid}
 
 
+def overall(struct, col):
+    """Single ranking number: mean of structure and colour match (just structure when there is no reference)."""
+    vals = [v for v in (struct, col) if v is not None]
+    return sum(vals) / len(vals) if vals else 0.0
+
+
+def tune_params(i, tune, control_scale, ref_scale):
+    """Candidate i of the auto-tune: candidate 0 uses your settings, later ones nudge structure/reference strength."""
+    if tune <= 1 or i == 0:
+        return control_scale, ref_scale
+    steps = [(0.0, 0.0), (0.15, 0.0), (-0.15, 0.1), (0.1, -0.1), (-0.1, 0.15), (0.2, 0.1)]
+    dc, dr = steps[i % len(steps)]
+    return max(0.3, min(control_scale + dc, 1.5)), max(0.1, min(ref_scale + dr, 1.0))
+
+
+def emit(job, c, key, ck, combo, full, sid, upscale, custom_dict, tried):
+    im = c["im"]
+    name = f"{sid}_{key}_{c['seed']}_{uuid.uuid4().hex[:6]}.png"
+    if upscale:
+        job["stage"] = "Upscaling 2x"
+        im = pipeline.upscale(im)
+    im.save(OUT / name)
+    opt = {"preset": key, "label": PRESETS[key]["label"] + (" · " + combo["label"] if combo else ""), "combo": ck,
+           "swatch": combo["swatch"] if combo else [], "materials": merge_custom(combo, custom_dict) if combo else custom_dict,
+           "seed": c["seed"], "url": f"/outputs/{name}", "prompt": full, "structure": c["struct"],
+           "color": c["col"], "color_detail": c["col_detail"]}
+    if tried > 1:
+        opt["tuned"] = {"tried": tried, "control_scale": round(c["cs"], 2), "ref_scale": round(c["rs"], 2), "score": round(c["score"], 1)}
+    job["options"].append(opt)
+
+
 def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_list, per_preset, seed, steps, guidance,
-             control_scale, engine, ref_img, regions, ref_scale, upscale=0):
+             control_scale, engine, ref_img, regions, ref_scale, upscale=0, tune=1):
     sid = job["source_id"]
 
     def progress(n):
@@ -193,31 +226,36 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
                 raise InterruptedError("cancelled")
             job["status"], job["started"] = "running", time.time(); _persist(job)
             for key in keys:
-              seeds = [seed + i if seed >= 0 else random.randint(0, 2**31 - 1) for i in range(per_preset)]  # same seeds for every combo => comparable
+              n_cand = per_preset * tune
+              seeds = [seed + i if seed >= 0 else random.randint(0, 2**31 - 1) for i in range(n_cand)]  # same seeds for every combo => comparable
               for ck in combo_keys:
                 combo = COMBOS.get(ck)
                 job["stage"] = f"Rendering {PRESETS[key]['label']}" + (f" · {combo['label']}" if combo else "")
                 custom_txt = build_custom(merge_custom(combo, custom_dict) if combo else custom_dict)
                 full = f"{prompt.strip()}, {custom_txt}, {PRESETS[key]['prompt']}, {BASE}".replace(", , ", ", ").strip(", ")
-                maps, imgs, used = pipeline.generate(
-                    src, full, negative, mode_list, per_preset, seeds,
-                    steps=steps, guidance=guidance, control_scale=control_scale, engine=engine,
-                    reference=ref_img, regions=[dict(r) for r in regions],
-                    ref_scale=max(0.0, min(ref_scale, 1.0)), progress=progress)
-                for m, im in maps.items():
-                    name = f"{sid}_{m}.png"; im.save(OUT / name); job["control_maps"][m] = f"/outputs/{name}"
-                for im, sd in zip(imgs, used):   # options appear in the UI as soon as each finishes
-                    name = f"{sid}_{key}_{sd}_{uuid.uuid4().hex[:6]}.png"
+                cands = []
+                for ci, sd0 in enumerate(seeds):
+                    cs, rs = tune_params(ci, tune, control_scale, ref_scale)
+                    if tune > 1:
+                        job["stage"] = f"Auto-tune {ci + 1}/{n_cand} · {PRESETS[key]['label']}" + (f" · {combo['label']}" if combo else "")
+                    maps, imgs, used = pipeline.generate(
+                        src, full, negative, mode_list, 1, [sd0],
+                        steps=steps, guidance=guidance, control_scale=cs, engine=engine,
+                        reference=ref_img, regions=[dict(r) for r in regions],
+                        ref_scale=max(0.0, min(rs, 1.0)), progress=progress)
+                    for m, im in maps.items():
+                        name = f"{sid}_{m}.png"; im.save(OUT / name); job["control_maps"][m] = f"/outputs/{name}"
+                    im, sd = imgs[0], used[0]
                     col, col_detail = scoring.color_score(im, ref_img, regions)
                     struct = scoring.structure_score(src, im)      # scored before upscaling (same grid as the control map)
-                    if upscale:
-                        job["stage"] = "Upscaling 2x"
-                        im = pipeline.upscale(im)
-                    im.save(OUT / name)
-                    job["options"].append({"preset": key, "label": PRESETS[key]["label"] + (" · " + combo["label"] if combo else ""), "combo": ck, "swatch": combo["swatch"] if combo else [], "materials": merge_custom(combo, custom_dict) if combo else custom_dict, "seed": sd,
-                                           "url": f"/outputs/{name}", "prompt": full,
-                                           "structure": struct,
-                                           "color": col, "color_detail": col_detail})
+                    cands.append({"im": im, "seed": sd, "col": col, "col_detail": col_detail, "struct": struct, "cs": cs, "rs": rs,
+                                  "score": overall(struct, col)})
+                    if tune == 1:                                 # options appear in the UI as soon as each finishes
+                        emit(job, cands.pop(), key, ck, combo, full, sid, upscale, custom_dict, 1)
+                if tune > 1:
+                    best = sorted(cands, key=lambda c: -c["score"])[:per_preset]
+                    for c in best:
+                        emit(job, c, key, ck, combo, full, sid, upscale, custom_dict, n_cand)
         job["status"], job["done"], job["stage"] = "done", job["total"], "Finished"
     except InterruptedError:
         job["status"], job["stage"] = "cancelled", "Cancelled"
@@ -492,13 +530,18 @@ def library_delete(lid: str):
 # ---------- exact texture paste and real text (no AI) ----------
 @app.post("/api/apply_texture")
 async def apply_texture(
-    source: str = Form(...), mask: UploadFile = File(...), texture: UploadFile = File(...),
+    source: str = Form(...), mask: UploadFile = File(...), texture: UploadFile = File(None), material_id: str = Form(""),
     mode: str = Form("fit"), scale: float = Form(1.0), blend: float = Form(1.0), keep_shading: float = Form(0.8),
     upscale: int = Form(0),
 ):
     name, img = _load_source(source)
     mk = await _read_mask(mask)
-    tex = Image.open(io.BytesIO(await texture.read()))
+    if material_id:
+        tex = _material_image(material_id)
+    elif texture is not None and texture.filename:
+        tex = Image.open(io.BytesIO(await texture.read()))
+    else:
+        raise HTTPException(400, "Choose a material from the library or upload a texture image.")
     mode = mode if mode in ("fit", "tile") else "fit"
 
     def work(progress, job):
@@ -531,3 +574,129 @@ async def add_text(
         progress(job["total"])
         yield (pipeline.upscale(out) if upscale else out), 0, "Text", text
     return _start_simple_job({"kind": "inpaint", "object": "text", "source": name}, 1, "Adding text", work)
+
+
+# ---------- click-to-select surfaces ----------
+@app.post("/api/segment")
+async def api_segment(
+    x: float = Form(...), y: float = Form(...), source: str = Form(""), image: UploadFile = File(None),
+    tol: float = Form(14.0), bridge: int = Form(5), contiguous: int = Form(1),
+):
+    """Click a wall/gate/glass and get back a mask of that surface (RGBA PNG, white where selected)."""
+    import hashlib
+    from fastapi.responses import Response
+    if image is not None and image.filename:
+        data = await image.read(); img = Image.open(io.BytesIO(data)).convert("RGB"); key = hashlib.md5(data).hexdigest()
+    elif source:
+        name, img = _load_source(source); key = f"{name}:{(OUT / name).stat().st_mtime_ns}"
+    else:
+        raise HTTPException(400, "Send an image or a source.")
+    if not (0 <= x <= 1 and 0 <= y <= 1):
+        raise HTTPException(400, "x and y must be between 0 and 1")
+    m, frac = segment.select_surface(img, x, y, max(2.0, min(tol, 60.0)), max(0, min(bridge, 15)), bool(contiguous), key=key)
+    return _mask_png(m, frac)
+
+
+def _mask_png(m, frac):
+    from fastapi.responses import Response
+    rgba = Image.new("RGBA", m.size, (255, 255, 255, 0)); rgba.putalpha(m)
+    buf = io.BytesIO(); rgba.save(buf, "PNG")
+    return Response(buf.getvalue(), media_type="image/png", headers={"X-Selected-Pct": f"{frac * 100:.1f}"})
+
+
+# ---------- sky & environment swap ----------
+@app.get("/api/skies")
+def api_skies():
+    return skymod.catalog()
+
+
+@app.post("/api/sky_mask")
+async def api_sky_mask(source: str = Form(...), tol: int = Form(5)):
+    name, img = _load_source(source)
+    m, frac = segment.auto_sky(img, max(2, min(tol, 14)))
+    return _mask_png(m, frac)
+
+
+@app.post("/api/sky_swap")
+async def api_sky_swap(
+    source: str = Form(...), style: str = Form("day"), sky_photo: UploadFile = File(None), mask: UploadFile = File(None),
+    relight: float = Form(0.6), tol: int = Form(5), upscale: int = Form(0),
+):
+    name, img = _load_source(source)
+    custom = Image.open(io.BytesIO(await sky_photo.read())) if sky_photo is not None and sky_photo.filename else None
+    if custom is None and style not in skymod.SKIES:
+        raise HTTPException(400, "Unknown sky style")
+    if mask is not None and mask.filename:               # your own selection (e.g. clicked sky), else automatic
+        mk = await _read_mask(mask)
+    else:
+        mk, frac = segment.auto_sky(img, max(2, min(tol, 14)))
+        if frac < 0.01:
+            raise HTTPException(400, "Could not find a sky at the top of this image. Use the Select surface tool and click the sky.")
+    relight = max(0.0, min(relight, 1.0))
+
+    def work(progress, job):
+        out = skymod.swap_sky(img, mk, style, custom, relight)
+        progress(job["total"])
+        yield (pipeline.upscale(out) if upscale else out), 0, "Sky: " + (skymod.SKIES[style][0] if custom is None else "your photo"), "sky swap"
+    return _start_simple_job({"kind": "inpaint", "object": "sky", "source": name}, 1, "Swapping sky", work)
+
+
+# ---------- material library ----------
+MATDIR = OUT / "materials"; MATDIR.mkdir(exist_ok=True)
+
+
+def _material_image(mid):
+    mid = Path(mid).name
+    if mid in materials.MATERIALS:
+        return materials.make_material(mid, 512)
+    f = MATDIR / f"{mid}.png"
+    if f.is_file():
+        return Image.open(f).convert("RGB")
+    raise HTTPException(400, "Unknown material")
+
+
+@app.get("/api/materials")
+def api_materials():
+    mine = []
+    for f in sorted(MATDIR.glob("*.json")):
+        try:
+            d = json.loads(f.read_text())
+            if (MATDIR / f"{d['id']}.png").is_file():
+                mine.append({"id": d["id"], "label": d["name"], "category": "My materials"})
+        except Exception:
+            pass
+    return materials.catalog() + mine
+
+
+@app.get("/api/materials/{mid}.png")
+def api_material_preview(mid: str):
+    from fastapi.responses import Response
+    im = _material_image(mid).resize((128, 128))
+    buf = io.BytesIO(); im.save(buf, "PNG")
+    return Response(buf.getvalue(), media_type="image/png", headers={"Cache-Control": "max-age=3600"})
+
+
+@app.post("/api/materials")
+async def api_material_add(name: str = Form(...), photo: UploadFile = File(...)):
+    mid = "my-" + _slug(name)
+    im = Image.open(io.BytesIO(await photo.read())).convert("RGB")
+    im.thumbnail((1024, 1024)); im.save(MATDIR / f"{mid}.png")
+    (MATDIR / f"{mid}.json").write_text(json.dumps({"id": mid, "name": name.strip()}))
+    return {"id": mid}
+
+
+@app.delete("/api/materials/{mid}")
+def api_material_delete(mid: str):
+    mid = Path(mid).name
+    for ext in ("png", "json"):
+        (MATDIR / f"{mid}.{ext}").unlink(missing_ok=True)
+    return {"ok": True}
+
+
+# ---------- SketchUp export script ----------
+@app.get("/api/sketchup_script")
+def sketchup_script():
+    f = ROOT / "tools" / "sketchup_export.rb"
+    if not f.is_file():
+        raise HTTPException(404, "Script missing")
+    return FileResponse(f, filename="facade_ai_export.rb", media_type="text/plain")

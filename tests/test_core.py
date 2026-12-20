@@ -234,3 +234,113 @@ def test_upload_size_limit(client, monkeypatch):
     monkeypatch.setattr(main, "MAX_UPLOAD_MB", 0.001)
     r = client.post("/api/generate", files={"image": ("m.png", _png(_model_img()), "image/png")})
     assert r.status_code == 413
+
+
+# ---------- click-to-select, sky, materials, auto-tune ----------
+def _surf_img():
+    im = Image.new("RGB", (300, 300), (60, 160, 220))                         # "sky"
+    d = ImageDraw.Draw(im)
+    d.rectangle((40, 100, 260, 290), fill=(200, 160, 120))                    # wall
+    d.rectangle((140, 100, 142, 290), fill=(40, 40, 40))                      # thin outline through the wall
+    d.rectangle((90, 150, 120, 200), fill=(70, 70, 80))                       # window
+    return im
+
+
+def test_select_surface_picks_only_clicked_region_and_merges_over_thin_lines():
+    from app import segment
+    im = _surf_img()
+    m, frac = segment.select_surface(im, 0.25, 0.8, tol=14, bridge=5, key="t1")
+    a = np.array(m) > 0
+    assert a[250, 70] and a[250, 200]               # both sides of the 3px line are selected (merged)
+    assert not a[170, 100] and not a[20, 20]        # window and sky are not
+    m0, _ = segment.select_surface(im, 0.25, 0.8, tol=14, bridge=0, key="t2")
+    assert not (np.array(m0) > 0)[250, 200]         # bridge=0 stops at the outline
+
+
+def test_select_surface_contiguous_vs_everywhere():
+    from app import segment
+    im = Image.new("RGB", (200, 100), (200, 160, 120)); d = ImageDraw.Draw(im)
+    d.rectangle((90, 0, 110, 100), fill=(30, 30, 160))
+    one, _ = segment.select_surface(im, 0.1, 0.5, bridge=0, contiguous=True, key="t3")
+    allm, _ = segment.select_surface(im, 0.1, 0.5, bridge=0, contiguous=False, key="t4")
+    assert not (np.array(one) > 0)[50, 160] and (np.array(allm) > 0)[50, 160]
+
+
+def test_segment_endpoint(client, render):
+    r = client.post("/api/segment", data={"x": 0.25, "y": 0.8, "source": render["options"][0]["url"]})
+    assert r.status_code == 200 and float(r.headers["X-Selected-Pct"]) > 0
+    out = Image.open(io.BytesIO(r.content)); assert out.mode == "RGBA"
+    r = client.post("/api/segment", data={"x": 0.5, "y": 0.5}, files={"image": ("m.png", _png(_surf_img()), "image/png")}); assert r.status_code == 200
+    assert client.post("/api/segment", data={"x": 2, "y": 0.5}, files={"image": ("m.png", _png(_surf_img()), "image/png")}).status_code == 400
+    assert client.post("/api/segment", data={"x": 0.5, "y": 0.5}).status_code == 400
+
+
+def test_auto_sky_finds_gradient_sky_and_ignores_roof():
+    from app import segment
+    im = Image.new("RGB", (300, 300)); px = im.load()
+    for y in range(300):
+        for x in range(300):
+            px[x, y] = (40 + y // 6, 120 + y // 8, 220 - y // 10)
+    d = ImageDraw.Draw(im); d.rectangle((90, 90, 210, 300), fill=(150, 110, 80)); d.rectangle((80, 70, 220, 92), fill=(120, 80, 60))
+    m, frac = segment.auto_sky(im)
+    a = np.array(m) > 0
+    assert a[10, 10] and a[150, 20] and not a[200, 150] and not a[80, 150]
+    assert 0.3 < frac < 0.8
+
+
+def test_swap_sky_changes_only_sky_and_relights_building():
+    from app import sky
+    im = _surf_img(); mask = Image.new("L", im.size, 0); ImageDraw.Draw(mask).rectangle((0, 0, 299, 90), fill=255)
+    out = sky.swap_sky(im, mask, "night", relight=1.0)
+    a, b = np.array(im).astype(int), np.array(out).astype(int)
+    assert abs(a[20, 20] - b[20, 20]).sum() > 60                    # sky replaced
+    assert b[250, 70].sum() < a[250, 70].sum()                     # building darker for night
+    same = sky.swap_sky(im, mask, "day", relight=0.0)
+    assert (np.array(same)[250, 70] == a[250, 70]).all()           # relight 0 leaves the building alone
+    assert set(sky.SKIES) >= {"day", "dusk", "golden", "overcast", "night"}
+
+
+def test_sky_endpoints(client, render):
+    src = render["options"][0]["url"]
+    r = client.post("/api/sky_mask", data={"source": src}); assert r.status_code == 200
+    r = client.post("/api/sky_swap", data={"source": src, "style": "dusk"})
+    if r.status_code == 200:
+        assert _wait(client, r.json()["job_id"])["status"] == "done"
+    else:
+        assert r.status_code == 400                                  # mock render has no sky: clear message, not a crash
+    assert client.post("/api/sky_swap", data={"source": src, "style": "bogus"}).status_code == 400
+    m = Image.new("L", (200, 200), 0); ImageDraw.Draw(m).rectangle((0, 0, 199, 50), fill=255)
+    r = client.post("/api/sky_swap", data={"source": src, "style": "night"}, files={"mask": ("m.png", _png(m), "image/png")})
+    assert _wait(client, r.json()["job_id"])["status"] == "done"
+
+
+def test_material_library_endpoints(client, render):
+    from app import materials
+    cat = client.get("/api/materials").json(); assert len(cat) >= 15
+    for mid in ("brick_red", "marble_white", "jaali"):
+        t = materials.make_material(mid, 128); assert t.size == (128, 128) and np.array(t).std() > 5
+    assert client.get("/api/materials/wood_oak.png").status_code == 200
+    src = render["options"][0]["url"]
+    m = Image.new("L", (200, 200), 0); ImageDraw.Draw(m).rectangle((40, 60, 150, 150), fill=255)
+    r = client.post("/api/apply_texture", data={"source": src, "material_id": "brick_red"}, files={"mask": ("m.png", _png(m), "image/png")})
+    assert _wait(client, r.json()["job_id"])["status"] == "done"
+    assert client.post("/api/apply_texture", data={"source": src}, files={"mask": ("m.png", _png(m), "image/png")}).status_code == 400
+    assert client.post("/api/apply_texture", data={"source": src, "material_id": "nope"}, files={"mask": ("m.png", _png(m), "image/png")}).status_code == 400
+    r = client.post("/api/materials", data={"name": "My Tile"}, files={"photo": ("t.png", _png(Image.new("RGB", (64, 64), "teal")), "image/png")})
+    assert r.json()["id"] == "my-my-tile" and any(x["id"] == "my-my-tile" for x in client.get("/api/materials").json())
+    client.delete("/api/materials/my-my-tile"); assert not any(x["id"] == "my-my-tile" for x in client.get("/api/materials").json())
+
+
+def test_auto_tune_tries_more_and_keeps_best(client):
+    from app.main import tune_params, overall
+    assert tune_params(0, 3, 1.0, 0.6) == (1.0, 0.6) and tune_params(1, 3, 1.0, 0.6) != (1.0, 0.6)
+    assert overall(60, 80) == 70 and overall(60, None) == 60
+    r = client.post("/api/generate", files={"image": ("m.png", _png(_model_img()), "image/png")},
+                    data={"presets": "dusk", "per_preset": "1", "tune": "3", "upscale": "0"})
+    j = _wait(client, r.json()["job_id"])
+    assert j["status"] == "done" and len(j["options"]) == 1
+    assert j["options"][0]["tuned"]["tried"] == 3 and j["done"] == j["total"]
+
+
+def test_sketchup_script_download(client):
+    r = client.get("/api/sketchup_script"); assert r.status_code == 200 and "AI Facade Export" in r.text
