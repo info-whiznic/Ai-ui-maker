@@ -33,8 +33,10 @@ out=finish.grade_to_reference(out,ref,0.75)
 # 3) glass, light outline on arches, wall lamps, wet road
 ARCHES=[(128,178,388,440,515),(193,240,357,420,512),(258,315,293,380,512),(332,383,350,412,510),(398,452,375,430,505)]
 hulls=[finish.pointed_arch((RH,RW),*[int(v*RW/608) if i<2 else int(v*RH/768) for i,v in enumerate(a)]) for a in ARCHES]
-for h in hulls: out=finish.dark_glass(out,h)
+_e=cv2.Canny(np.array(inp.resize((RW,RH)).convert('L')),50,130)
+for h in hulls: out=finish.dark_glass(out,h,edges=_e)
 for h in hulls: out=finish.glow_outline(out,h,strength=0.8)
-out=finish.wet_road(out,0.935,0.5)
+out=finish.wet_road(out,0.935,0.25)
+out=finish.lock_structure(out,inp,float(os.environ.get('LS','0.7')),skip=np.array(tomask(Image.fromarray((np.arange(IH)[:,None]<ib[2]+0)*np.ones((IH,IW),np.uint8)*255)))>127 if False else None)
 out.save(sys.argv[2])
 st=scoring.structure_score(inp.resize((RW,RH)),out); col,_=scoring.color_score(out,ref,[]); print('structure',st,'colour',col)

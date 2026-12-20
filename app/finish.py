@@ -201,7 +201,7 @@ def arch_hulls(mask, min_area=400, close=15):
     return out
 
 
-def dark_glass(img, hull, tint=(34, 40, 48), amount=0.72, frame=None, mullions=3, sky=None):
+def dark_glass(img, hull, tint=(34, 40, 48), amount=0.72, frame=None, mullions=3, sky=None, edges=None):
     """Make an opening read as dark reflective glass with a black steel frame and thin mullion grid."""
     img = img.convert("RGB"); a = np.array(img).astype(np.float32); H, W = a.shape[:2]
     m = hull.astype(np.uint8); ys, xs = np.nonzero(m)
@@ -219,8 +219,11 @@ def dark_glass(img, hull, tint=(34, 40, 48), amount=0.72, frame=None, mullions=3
     frame_zone = (m - inner).astype(np.float32)[..., None]
     a = a * (1 - frame_zone * 0.92) + np.array((18, 18, 20), np.float32) * frame_zone * 0.92
     lines = np.zeros((H, W), np.uint8)
+    if edges is not None:   # follow the model's own pane lines instead of a made-up grid
+        lines = cv2.dilate((edges > 0).astype(np.uint8), np.ones((3, 3), np.uint8))
+        mullions = 0
     for i in range(1, mullions + 1): cv2.line(lines, (x0 + (x1 - x0) * i // (mullions + 1), y0), (x0 + (x1 - x0) * i // (mullions + 1), y1), 1, max(1, f // 2))
-    for yy in np.linspace(y0 + (y1 - y0) * .3, y1, 4)[:-1]: cv2.line(lines, (x0, int(yy)), (x1, int(yy)), 1, max(1, f // 2))
+    for yy in (np.linspace(y0 + (y1 - y0) * .3, y1, 4)[:-1] if edges is None else []): cv2.line(lines, (x0, int(yy)), (x1, int(yy)), 1, max(1, f // 2))
     lines = (lines * m).astype(np.float32)[..., None]
     a = a * (1 - lines * .9) + np.array((18, 18, 20), np.float32) * lines * .9
     return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
@@ -250,3 +253,16 @@ def pointed_arch(shape, x0, x1, apex_y, spring_y, base_y, n=40):
     right = [(x1 - (x1 - xm) * (u ** 2.2), spring_y + (apex_y - spring_y) * u) for u in t]
     pts = [(x0, base_y)] + left + right[::-1] + [(x1, base_y)]
     m = np.zeros((H, W), np.uint8); cv2.fillPoly(m, [np.array(pts, np.int32)], 1); return m
+
+
+def lock_structure(img, src, strength=0.35, skip=None):
+    """Re-draw the model's own edges softly where the render lost them (keeps proportions faithful).
+    skip: optional 0/1 mask (render size) of regions to leave alone, e.g. sky and trees."""
+    img = img.convert("RGB"); W, H = img.size
+    from .scoring import _edges, _dil
+    e_in = _edges(src, (W, H)); e_out = _dil(_edges(img, (W, H)), 2)
+    miss = (e_in & ~e_out).astype(np.uint8)
+    if skip is not None: miss &= (1 - (skip > 0)).astype(np.uint8)
+    line = miss.astype(np.float32)[..., None]
+    a = np.array(img).astype(np.float32) * (1 - line * strength) + 20 * line * strength
+    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
