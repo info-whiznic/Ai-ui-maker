@@ -374,3 +374,12 @@ def arches_from_boxes(mask, kind="round", min_area=200):
         if a < min_area or h < w * 0.8: continue
         out.append(round_arch((H, W), x, x + w, y, y + h) if kind == "round" else pointed_arch((H, W), x, x + w, y, y + 0.4 * h, y + h))
     return out
+
+
+def arches_exact(size, boxes, kind="round"):
+    """Arch masks for user-placed (x, y, w, h) boxes, used exactly as given (no shrinking)."""
+    W, H = size; out = []
+    for x, y, w, h in boxes:
+        if w < 4 or h < 4: continue
+        out.append(round_arch((H, W), x, x + w, y, y + h) if kind == "round" else pointed_arch((H, W), x, x + w, y, y + 0.4 * h, y + h))
+    return out

@@ -150,3 +150,6 @@ Third pass: `finish.lock_structure` softly re-draws input edges the render lost,
 
 ### Auto-detect arches + Match-reference UI
 `finish.detect_arches` / `POST /api/detect_arches` find pointed arch openings automatically; `/api/match_reference` takes `arches=1` (dark glass + per-arch glow) and `remove_boxes` (paint out an object). In the UI: Edit objects → mode **Match a reference look**, with a *Preview arch detection* button that outlines what it found. Limits: may miss arches whose outline is faint or not on the same sill line; round or flat arches are not detected.
+
+### Draggable arches and before/after slider
+Edit objects → mode **Match a reference look** → *Detect arches → drag to fix* (or *+ Arch*): arches appear on the picture. With the **Arches** tool drag one to move it, drag its white corner dot to resize, drag on empty space to add one, double-click (or Delete key) to remove. Choose "my arches (drag to adjust)" and run. Every edit result now has a **Before/after** button with a draggable divider that compares against the picture you edited.

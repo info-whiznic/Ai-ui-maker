@@ -352,7 +352,8 @@ def _start_simple_job(settings, total, stage, work):
                     fn = f"{uuid.uuid4().hex[:10]}_obj_{sd}.png"; im.save(OUT / fn)
                     job["options"].append({"preset": "inpaint", "kind": "inpaint", "label": label, "seed": sd,
                                            "url": f"/outputs/{fn}", "prompt": prompt, "structure": None,
-                                           "color": None, "color_detail": [], "swatch": [], "materials": {}})
+                                           "color": None, "color_detail": [], "swatch": [], "materials": {},
+                                           "before": f"/outputs/{settings['source']}" if settings.get("source") else None})
             job["status"], job["done"], job["stage"] = "done", job["total"], "Finished"
         except InterruptedError:
             job["status"], job["stage"] = "cancelled", "Cancelled"
@@ -1335,7 +1336,7 @@ async def api_match_reference(
     source: str = Form(...), reference: UploadFile = File(...),
     grade: float = Form(0.7), swap_sky: int = Form(1), foliage: int = Form(1), road: float = Form(0.0), base_y: float = Form(0.9),
     downlights: int = Form(0), soffit: UploadFile = File(None), glass: UploadFile = File(None), trim: int = Form(0),
-    lamps: str = Form("[]"), upscale: int = Form(0), arches: int = Form(0), arch_kind: str = Form("auto"), remove_boxes: str = Form("[]"),
+    lamps: str = Form("[]"), upscale: int = Form(0), arches: int = Form(0), arch_kind: str = Form("auto"), arch_boxes: str = Form("[]"), remove_boxes: str = Form("[]"),
 ):
     """Pull a render toward a reference image: sky, side foliage, colour grade, wet road, plus optional lights on
     a soffit (downlights), glass openings (warm outline) and wall lamps (list of [x, y] fractions)."""
@@ -1351,6 +1352,10 @@ async def api_match_reference(
         raise HTTPException(400, "lamps must be a JSON list of [x, y] fractions")
 
     try:
+        arch_list = [tuple(float(v) for v in b[:4]) for b in json.loads(arch_boxes or "[]")][:20]
+    except Exception:
+        raise HTTPException(400, "arch_boxes must be a JSON list of [x, y, w, h] pixel boxes")
+    try:
         remove_list = [tuple(int(v) for v in b) for b in json.loads(remove_boxes or "[]")][:6]
     except Exception:
         raise HTTPException(400, "remove_boxes must be a JSON list of [x0, y0, x1, y1] pixel boxes")
@@ -1364,7 +1369,9 @@ async def api_match_reference(
         if grade > 0:
             out = finishmod.grade_to_reference(out, ref, max(0.0, min(grade, 1.0))); steps.append("grade")
         if arches:
-            if arches == 2 and gls is not None:      # openings come from the user's own painted / click-selected areas
+            if arches == 3:                          # arches the user placed / dragged in the editor
+                ms = finishmod.arches_exact(out.size, arch_list, "pointed" if arch_kind == "pointed" else "round")
+            elif arches == 2 and gls is not None:      # openings come from the user's own painted / click-selected areas
                 ms = finishmod.arch_hulls(gls) if arch_kind == "shape" else finishmod.arches_from_boxes(gls, "pointed" if arch_kind == "box_pointed" else "round")
             else:
                 bx, kd = finishmod.detect_arches(out, kind=arch_kind if arch_kind in ("pointed", "round") else "auto", return_kind=True)

@@ -705,3 +705,19 @@ def test_arches_from_rough_boxes():
     for kind in ("round", "pointed"):
         hs = finish.arches_from_boxes(m, kind)
         assert len(hs) == 2 and all(0.55 < h.sum() / (61 * 141) < 1.0 for h in hs)
+
+
+def test_dragged_arches_and_before_image(client):
+    from app import finish, main
+    img = Image.new("RGB", (300, 300), (200, 190, 180)); name = "drag_test.png"; img.save(main.OUT / name)
+    src = f"/outputs/{name}"; ref = Image.new("RGB", (100, 100), (60, 120, 200))
+    boxes = "[[40,60,60,120],[180,60,60,120]]"
+    r = client.post("/api/match_reference", data={"source": src, "arches": 3, "arch_kind": "round", "arch_boxes": boxes, "swap_sky": 0, "foliage": 0, "grade": 0},
+                    files={"reference": ("r.png", _png(ref), "image/png")})
+    assert r.status_code == 200
+    j = _wait(client, r.json()["job_id"]); assert j["status"] == "done"
+    opt = j["options"][0]; assert opt["before"] == src and "2 arches" in opt["prompt"]
+    out = Image.open(main.OUT / opt["url"].split("/")[-1]).convert("RGB"); assert out.getpixel((70, 150)) != (200, 190, 180)   # glass applied inside
+    assert out.getpixel((150, 250)) == (200, 190, 180)                                                                   # untouched elsewhere
+    assert client.post("/api/match_reference", data={"source": src, "arch_boxes": "nope"}, files={"reference": ("r.png", _png(ref), "image/png")}).status_code == 400
+    assert len(finish.arches_exact((300, 300), [(40, 60, 60, 120), (1, 1, 2, 2)], "pointed")) == 1
