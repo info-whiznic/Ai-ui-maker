@@ -158,3 +158,6 @@ Edit objects → mode **Match a reference look** → *Detect arches → drag to 
 - **Styles:** 10 architecture styles (minimalist, colonial, Mediterranean, brutalist, tropical, Scandinavian, industrial, art deco, neoclassical, contemporary) next to the mood presets, and *+ Add my own style* (name, description, things to avoid) saved on the server.
 - **Materials:** 12 new procedural textures (corten, zinc, louvres, terrazzo, slate, laterite, fluted oak, timber planks, fibre-cement panels, zellige, hexagon tile).
 - **Match a reference:** live preview, recipes (save/load settings), drag a box on the reference to choose its sky, reflective ground strip, and a plain-language note whenever a step did nothing. Balcony starter objects: swing chair and pot plants. A first-visit guide (`? Guide` button).
+
+### Texture colour options
+In the Texture mode: pick a material (31 now) or upload a photo, then change its colour with quick colour swatches, a colour picker + strength (tint), hue turn, saturation, brightness and contrast. A small preview shows the change before you apply it.

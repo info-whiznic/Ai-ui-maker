@@ -761,3 +761,16 @@ def test_new_materials_render_and_listed(client):
         im = materials.make_material(k, size=128); assert im.size == (128, 128) and np.array(im).std() > 2
     cats = {m["category"] for m in client.get("/api/materials").json()} if client.get("/api/materials").status_code == 200 else set()
     assert not cats or {"Metal", "Panel"} <= cats
+
+
+def test_texture_colour_adjust(client):
+    from app import matchmat, main
+    tex = Image.new("RGB", (64, 64), (180, 90, 60))
+    turned = matchmat.adjust(tex, hue=120); assert turned.getpixel((5, 5))[1] > turned.getpixel((5, 5))[0]          # red-ish -> green-ish
+    grey = matchmat.adjust(tex, sat=0.0); r, g, b = grey.getpixel((5, 5)); assert abs(r - g) < 6 and abs(g - b) < 6
+    assert matchmat.adjust(tex, bright=1.4).getpixel((5, 5))[0] > 180
+    img = Image.new("RGB", (200, 200), (200, 200, 200)); name = "adj_test.png"; img.save(main.OUT / name)
+    m = Image.new("L", (200, 200), 0); ImageDraw.Draw(m).rectangle((40, 40, 160, 160), fill=255)
+    r = client.post("/api/apply_texture", data={"source": f"/outputs/{name}", "material_id": "brick_red", "hue": 90, "sat": 1.3, "bright": 1.1, "tint": "#2f6f73", "tint_strength": 0.5},
+                    files={"mask": ("m.png", _png(m), "image/png")})
+    assert r.status_code == 200 and _wait(client, r.json()["job_id"])["status"] == "done"

@@ -591,6 +591,7 @@ async def apply_texture(
     mode: str = Form("fit"), scale: float = Form(1.0), blend: float = Form(1.0), keep_shading: float = Form(0.8),
     upscale: int = Form(0), perspective: int = Form(0), quad: str = Form(""),
     tint: str = Form(""), tint_strength: float = Form(0.8),
+    hue: float = Form(0.0), sat: float = Form(1.0), bright: float = Form(1.0), contrast: float = Form(1.0),
     feather: float = Form(1.5), edge_shadow: float = Form(0.0),
 ):
     name, img = _load_source(source)
@@ -615,6 +616,8 @@ async def apply_texture(
             tc = tint.lstrip("#"); tex = matchmat.recolor(tex, tuple(int(tc[i:i + 2], 16) for i in (0, 2, 4)), max(0.0, min(tint_strength, 1.0)))
         except Exception:
             raise HTTPException(400, "Bad tint colour")
+    if hue or sat != 1.0 or bright != 1.0 or contrast != 1.0:        # colour tweaks on top of the material / photo
+        tex = matchmat.adjust(tex, max(-180.0, min(hue, 180.0)), max(0.0, min(sat, 2.5)), max(0.3, min(bright, 1.8)), max(0.4, min(contrast, 1.8)))
 
     def work(progress, job):
         if perspective:
