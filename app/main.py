@@ -41,6 +41,10 @@ async def generate(
     reference: UploadFile = File(None),  # photo of the exact material/texture to copy
     use_ref: int = Form(0),             # 1 = apply the saved reference of this source
     ref_scale: float = Form(0.6),       # 0 = ignore reference, 1 = follow it strongly
+    # up to 3 regions: a reference photo + a painted mask (white = where it applies) + strength
+    ref_1: UploadFile = File(None), mask_1: UploadFile = File(None), scale_1: float = Form(0.7),
+    ref_2: UploadFile = File(None), mask_2: UploadFile = File(None), scale_2: float = Form(0.7),
+    ref_3: UploadFile = File(None), mask_3: UploadFile = File(None), scale_3: float = Form(0.7),
     custom: str = Form("{}"),           # JSON: colours / textures / extras per building part
     engine: str = Form("sd15"),         # sd15 | sdxl
     steps: int = Form(0),               # 0 = engine default
@@ -61,6 +65,14 @@ async def generate(
     if reference is not None and reference.filename:
         Image.open(io.BytesIO(await reference.read())).convert("RGB").save(OUT / f"{sid}_ref.png")
     ref_img = Image.open(OUT / f"{sid}_ref.png") if use_ref and (OUT / f"{sid}_ref.png").exists() else None
+    regions = []
+    for r, m, sc in ((ref_1, mask_1, scale_1), (ref_2, mask_2, scale_2), (ref_3, mask_3, scale_3)):
+        if r is not None and r.filename and m is not None and m.filename:
+            mi = Image.open(io.BytesIO(await m.read())).convert("L")
+            if mi.getextrema()[1] < 16:      # nothing painted -> skip
+                continue
+            regions.append({"ref": Image.open(io.BytesIO(await r.read())).convert("RGB"),
+                            "mask": mi, "scale": max(0.0, min(sc, 1.0))})
     src = Image.open(OUT / f"{sid}_input.png")
     mode_list = [m for m in modes.split(",") if m in ("canny", "depth")] or ["canny"]
     keys = [p for p in presets.split(",") if p in PRESETS] or ["dusk"]
@@ -80,7 +92,7 @@ async def generate(
         maps, imgs, used = pipeline.generate(
             src, full, negative, mode_list, per_preset, seeds,
             steps=steps, guidance=guidance, control_scale=control_scale, engine=engine,
-            reference=ref_img, ref_scale=max(0.0, min(ref_scale, 1.0)))
+            reference=ref_img, regions=[dict(r) for r in regions], ref_scale=max(0.0, min(ref_scale, 1.0)))
         for m, im in maps.items():
             name = f"{sid}_{m}.png"; im.save(OUT / name); maps_url[m] = f"/outputs/{name}"
         for im, s in zip(imgs, used):

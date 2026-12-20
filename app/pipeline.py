@@ -2,7 +2,7 @@
 import os
 import numpy as np
 import cv2
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
 MOCK = os.getenv("MOCK", "0") == "1"
 ENGINES = {
@@ -88,8 +88,14 @@ def _get_pipe(engine, modes, use_ref=False):
 
 def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
              steps=None, guidance=None, control_scale=1.0, engine="sd15",
-             reference=None, ref_scale=0.6):
-    """Return (control_maps, images, seeds_used)."""
+             reference=None, ref_scale=0.6, regions=None):
+    """Return (control_maps, images, seeds_used).
+
+    regions: optional list of {"ref": PIL, "mask": PIL 'L' (white = area), "scale": 0..1}.
+    Each reference only affects its own masked area (IP-Adapter attention masks).
+    When regions are given they replace the single global `reference`.
+    """
+    regions = regions or []
     cfg = ENGINES[engine]
     steps = steps or cfg["steps"]
     guidance = guidance or cfg["guidance"]
@@ -102,6 +108,11 @@ def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
 
     if reference is not None:
         reference = ImageOps.exif_transpose(reference).convert("RGB")
+    if regions:
+        reference = None
+        for r in regions:  # soft edges so materials blend instead of cutting hard
+            r["ref"] = ImageOps.exif_transpose(r["ref"]).convert("RGB")
+            r["mask"] = r["mask"].convert("L").resize(src.size, Image.LANCZOS).filter(ImageFilter.GaussianBlur(3))
 
     if MOCK:  # tint the edge/depth map so the UI flow can be tested without a GPU
         out = []
@@ -111,13 +122,26 @@ def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
             if reference is not None:  # visible proof the reference is wired through
                 avg = reference.resize((1, 1), Image.LANCZOS).resize(im.size)
                 im = Image.blend(im, avg, ref_scale * 0.5)
+            for r in regions:  # each reference's average colour only inside its own mask
+                avg = r["ref"].resize((1, 1), Image.LANCZOS).resize(im.size)
+                im = Image.composite(Image.blend(im, avg, 0.25 + 0.5 * r["scale"]), im, r["mask"])
             out.append(im)
         return maps, out, seeds
 
     import torch
-    pipe = _get_pipe(engine, modes, reference is not None)
-    if reference is not None:
+    pipe = _get_pipe(engine, modes, reference is not None or bool(regions))
+    extra = {}
+    if regions:
+        from diffusers.image_processor import IPAdapterMaskProcessor
+        w, h = src.size
+        m = IPAdapterMaskProcessor().preprocess([r["mask"] for r in regions], height=h, width=w)
+        masks = [m.reshape(1, m.shape[0], m.shape[2], m.shape[3])]
+        pipe.set_ip_adapter_scale([[float(r["scale"]) for r in regions]])  # one scale per image-mask pair
+        extra = {"ip_adapter_image": [[r["ref"] for r in regions]],
+                 "cross_attention_kwargs": {"ip_adapter_masks": masks}}
+    elif reference is not None:
         pipe.set_ip_adapter_scale(float(ref_scale))
+        extra = {"ip_adapter_image": reference}
     ctrl = [maps[m] for m in modes]
     multi = len(ctrl) > 1
     images = []
@@ -126,7 +150,6 @@ def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
                  image=ctrl if multi else ctrl[0],
                  num_inference_steps=steps, guidance_scale=guidance,
                  controlnet_conditioning_scale=[control_scale] * len(ctrl) if multi else control_scale,
-                 generator=torch.Generator("cpu").manual_seed(int(sd)),
-                 **({"ip_adapter_image": reference} if reference is not None else {}))
+                 generator=torch.Generator("cpu").manual_seed(int(sd)), **extra)
         images.append(r.images[0])
     return maps, images, seeds

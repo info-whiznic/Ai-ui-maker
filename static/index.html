@@ -17,6 +17,10 @@ figcaption{padding:10px;font-size:13px;color:#9aa0ac}figcaption b{color:#e8e8ea}
 details{margin-top:12px;background:#12141a;border:1px solid #333845;border-radius:8px;padding:8px 10px}summary{cursor:pointer;font-weight:600;color:#e0a458}
 .cg{display:grid;grid-template-columns:70px 44px 1fr;gap:6px;align-items:center;margin-top:8px;font-size:13px}.cg input[type=color]{width:44px;height:30px;padding:0;border:0;background:none}
 .cg input[type=checkbox]{margin:0}.cg select{padding:5px}
+.slot{display:grid;grid-template-columns:auto 1fr;gap:6px;align-items:center;margin-top:8px;padding:6px;border-radius:8px;border:2px solid transparent;background:#1c1f25}
+.slot.act{border-color:var(--c)}.slot .dot{width:14px;height:14px;border-radius:50%;background:var(--c)}.slot input[type=file]{font-size:11px}
+#ed{margin-bottom:16px;max-width:760px}#cv{width:100%;display:block;border-radius:10px;cursor:crosshair;touch-action:none;background:#000}.tools{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}
+.tools button{margin:0;width:auto}.tools .on{outline:2px solid #e0a458}
 </style></head><body>
 <aside>
 <h1>AI Facade Render Maker <span id="mock" class="badge" hidden>MOCK</span></h1>
@@ -30,6 +34,9 @@ details{margin-top:12px;background:#12141a;border:1px solid #333845;border-radiu
 <input type="file" id="ref" accept="image/*"><img id="refprev" style="width:100%;margin-top:8px;border-radius:8px" hidden>
 <label>Reference strength <span id="rsv">0.6</span></label><input type="range" id="rs" min="0.1" max="1" step=".05" value=".6" style="width:100%">
 <label><input type=checkbox id="useref" checked style="width:auto"> use reference</label></details>
+<details id="regd"><summary>Regions: separate reference per area</summary>
+<p style="font-size:12px;color:#9aa0ac;margin:8px 0">Pick a slot, upload its material photo, then paint the area on the image (right). Up to 3 areas. Overrides the single reference above.</p>
+<div id="slots"></div></details>
 <label>3 · Options the AI should propose</label><div class="chips" id="presets"></div>
 <div class="row"><div><label>Variations / option</label><input type="number" id="per" value="1" min="1" max="4"></div>
 <div><label>Seed (-1 random)</label><input type="number" id="seed" value="-1"></div></div>
@@ -41,6 +48,11 @@ details{margin-top:12px;background:#12141a;border:1px solid #333845;border-radiu
 <button id="go">Generate options</button>
 </aside>
 <main><div id="status">Upload a screenshot and press Generate.</div>
+<div id="ed" hidden><div class="tools">
+<button class="sec on" id="tb" onclick="tool='brush';tl()">Brush</button><button class="sec" id="tr" onclick="tool='rect';tl()">Rectangle</button><button class="sec" id="te" onclick="tool='erase';tl()">Erase</button>
+<span style="font-size:12px;color:#9aa0ac">Size</span><input type="range" id="bs" min="5" max="120" value="40" style="width:110px">
+<button class="sec" onclick="clearSlot()">Clear area</button></div><canvas id="cv"></canvas>
+<div style="font-size:12px;color:#9aa0ac;margin-top:4px">Painting for: <b id="curslot"></b></div></div>
 <div id="input"></div><div class="pair" id="out"></div></main>
 <script>
 const $=id=>document.getElementById(id);let sourceId="";
@@ -62,8 +74,28 @@ function customJSON(){const o={};PARTS.forEach(([k,,col,tex])=>{const c=$('c_'+k
  o.extras=[...document.querySelectorAll('#extras input:checked')].map(i=>i.value);return JSON.stringify(o)}
 $('rs').oninput=e=>$('rsv').textContent=e.target.value;
 let refId=false;$('ref').onchange=()=>{refId=false;const f=$('ref').files[0];if(f){$('refprev').src=URL.createObjectURL(f);$('refprev').hidden=false}};
+
+const COLS=['#ff5d5d','#4cd964','#4aa3ff'],NAMES=['Area 1','Area 2','Area 3'];let act=0,tool='brush',bgImg=null;
+const paint=[0,1,2].map(()=>document.createElement('canvas'));
+$('slots').innerHTML=[0,1,2].map(i=>`<div class="slot" id="s${i}" style="--c:${COLS[i]}" onclick="selSlot(${i})"><span><span class=dot></span> <b>${NAMES[i]}</b></span>
+ <input type=file accept="image/*" id="rf${i}"><span></span><span style="font-size:12px">strength <b id=sv${i}>0.7</b><input type=range id=sc${i} min=.1 max=1 step=.05 value=.7 style="width:100%" oninput="$('sv${i}').textContent=this.value"></span></div>`).join('');
+function tl(){['b','r','e'].forEach(k=>$('t'+k).classList.remove('on'));$({brush:'tb',rect:'tr',erase:'te'}[tool]).classList.add('on')}
+function selSlot(i){act=i;[0,1,2].forEach(j=>$('s'+j).classList.toggle('act',j==i));$('curslot').textContent=NAMES[i];$('curslot').style.color=COLS[i];redraw()}
+function clearSlot(){const p=paint[act];p.getContext('2d').clearRect(0,0,p.width,p.height);redraw()}
+function redraw(){const cv=$('cv'),c=cv.getContext('2d');if(!bgImg)return;c.clearRect(0,0,cv.width,cv.height);c.drawImage(bgImg,0,0,cv.width,cv.height);
+ paint.forEach((p,i)=>{const t=document.createElement('canvas');t.width=p.width;t.height=p.height;const x=t.getContext('2d');x.drawImage(p,0,0);x.globalCompositeOperation='source-in';x.fillStyle=COLS[i];x.fillRect(0,0,t.width,t.height);c.globalAlpha=.5;c.drawImage(t,0,0);c.globalAlpha=1})}
+function loadBg(file){const im=new Image();im.onload=()=>{bgImg=im;const w=im.naturalWidth,h=im.naturalHeight;$('cv').width=w;$('cv').height=h;paint.forEach(p=>{p.width=w;p.height=h});$('ed').hidden=false;selSlot(act)};im.src=URL.createObjectURL(file)}
+let drawing=false,start=null,snap=null;
+function pos(e){const r=$('cv').getBoundingClientRect();return[(e.clientX-r.left)*$('cv').width/r.width,(e.clientY-r.top)*$('cv').height/r.height]}
+function stroke(a,b){const x=paint[act].getContext('2d');const sz=$('bs').value*$('cv').width/1000;x.lineCap=x.lineJoin='round';x.lineWidth=sz;
+ x.globalCompositeOperation=tool=='erase'?'destination-out':'source-over';x.strokeStyle='#fff';x.beginPath();x.moveTo(a[0],a[1]);x.lineTo(b[0],b[1]);x.stroke()}
+$('cv').onpointerdown=e=>{e.target.setPointerCapture(e.pointerId);drawing=true;start=pos(e);if(tool=='rect'){snap=document.createElement('canvas');snap.width=paint[act].width;snap.height=paint[act].height;snap.getContext('2d').drawImage(paint[act],0,0)}else{stroke(start,start);redraw()}};
+$('cv').onpointermove=e=>{if(!drawing)return;const p=pos(e);if(tool=='rect'){const x=paint[act].getContext('2d');x.globalCompositeOperation='source-over';x.clearRect(0,0,x.canvas.width,x.canvas.height);x.drawImage(snap,0,0);x.fillStyle='#fff';x.fillRect(start[0],start[1],p[0]-start[0],p[1]-start[1])}else{stroke(start,p);start=p}redraw()};
+$('cv').onpointerup=()=>{drawing=false};
+function maskBlob(i){return new Promise(res=>{const p=paint[i],t=document.createElement('canvas');t.width=p.width;t.height=p.height;const x=t.getContext('2d');x.fillStyle='#000';x.fillRect(0,0,t.width,t.height);x.drawImage(p,0,0);t.toBlob(res,'image/png')})}
+async function addRegions(fd){for(let i=0;i<3;i++){const f=$('rf'+i).files[0];if(!f||!bgImg)continue;fd.append('ref_'+(i+1),f);fd.append('mask_'+(i+1),await maskBlob(i),'mask.png');fd.append('scale_'+(i+1),$('sc'+i).value)}}
 $('cs').oninput=e=>$('csv').textContent=e.target.value;
-$('file').onchange=()=>{sourceId="";const f=$('file').files[0];if(f)$('input').innerHTML=`<figure class=in><img src="${URL.createObjectURL(f)}"><figcaption><b>Input</b></figcaption></figure>`};
+$('file').onchange=()=>{if($('file').files[0])loadBg($('file').files[0]);sourceId="";const f=$('file').files[0];if(f)$('input').innerHTML=`<figure class=in><img src="${URL.createObjectURL(f)}"><figcaption><b>Input</b></figcaption></figure>`};
 async function run(seedOverride,promptOverride,presetsOverride){
  const fd=new FormData();const f=$('file').files[0];
  if(f&&!sourceId)fd.append('image',f);else if(sourceId)fd.append('source_id',sourceId);else return alert('Choose an input image first');
@@ -72,7 +104,7 @@ async function run(seedOverride,promptOverride,presetsOverride){
  fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());
  const rf=$('ref').files[0];if(rf&&!refId)fd.append('reference',rf);fd.append('use_ref',rf&&$('useref').checked?1:0);fd.append('ref_scale',$('rs').value);fd.append('steps',$('steps').value);
  fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);
- $('go').disabled=true;$('status').textContent='Generating… (first run downloads models)';
+ await addRegions(fd);$('go').disabled=true;$('status').textContent='Generating… (first run downloads models)';
  try{const r=await fetch('/api/generate',{method:'POST',body:fd});if(!r.ok)throw new Error(await r.text());
   const d=await r.json();sourceId=d.source_id;if($('ref').files[0])refId=true;$('status').textContent=`${d.options.length} options ready. Pick one, then "Refine" to keep its composition and change the prompt.`;
   $('out').innerHTML=d.options.map(o=>`<figure><a href="${o.url}" target=_blank><img src="${o.url}"></a><figcaption><b>${o.label}</b> · seed ${o.seed}<br>
