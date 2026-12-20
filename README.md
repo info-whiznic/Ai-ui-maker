@@ -55,6 +55,7 @@ Closer results: use SDXL on a GPU, Canny + Depth, a reference render as the styl
 | Setup | Structure | Color | Result |
 |---|---|---|---|
 | One global style reference | 63 | 85 | Best overall balance |
-| Regions: gate + sky/trees (no walls) | 56 | 78 | Closer trees, sky and gate; walls turn pale grey |
+| Regions: gate + sky/trees + window-facade crop, 640px | 56 | 78 | Closer trees, sky and gate; walls turn pale grey |
+| Regions: gate + sky/trees only, 896px | 57 | 68 | Crisp geometry, good sky/trees, but the gate's jaali pattern spreads over the whole facade (see `examples/gate_sky_regions_896px.png`) |
 | Regions + plaster wall region 0.75 | 60 | 81 | Speckled stone walls |
 | Regions + plaster wall region 0.35 | 56 | 79 | Green mosaic walls: **don't use a wall region**, set wall colour/texture with the Customize panel instead |
