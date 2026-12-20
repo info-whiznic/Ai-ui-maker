@@ -310,3 +310,43 @@ def add_custom(label, prompt, negative="", replace_base=True):
 def delete_custom(key):
     if not key.startswith("my_") or key not in PRESETS: return False
     PRESETS.pop(key); save_custom(); return True
+
+
+def describe_image(im):
+    """Turn a picture of a building into a style description from measurable things only: colours, light, greenery, symmetry."""
+    import numpy as np, cv2
+    from . import segment
+    im.thumbnail((640, 640)); a = np.array(im); H, W = a.shape[:2]
+    try:
+        sky = np.array(segment.auto_sky(im, 5)[0]) > 127
+    except Exception:
+        sky = np.zeros((H, W), bool)
+    hsv = cv2.cvtColor(a, cv2.COLOR_RGB2HSV).astype(np.float32)
+    green = ((hsv[..., 0] > 30) & (hsv[..., 0] < 85) & (hsv[..., 1] > 60) & (hsv[..., 2] > 40)) & ~sky
+    bluesky = (hsv[..., 0] > 92) & (hsv[..., 0] < 132) & (hsv[..., 1] > 50)            # leftover sky pixels are not wall colour
+    bld = ~sky & ~green & ~bluesky
+    px = a[bld].reshape(-1, 3) if bld.sum() > 500 else a.reshape(-1, 3)
+    if len(px) > 8000: px = px[np.random.default_rng(0).choice(len(px), 8000, replace=False)]
+    lab = cv2.cvtColor(px.reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).reshape(-1, 3).astype(np.float32)
+    k = min(4, len(lab)); _, lbl, cen = cv2.kmeans(lab, k, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, .5), 3, cv2.KMEANS_PP_CENTERS)
+    order = np.argsort(-np.bincount(lbl.ravel(), minlength=k)); hexes = []
+    for i in order:
+        rgb = cv2.cvtColor(np.uint8([[cen[i]]]), cv2.COLOR_LAB2RGB)[0, 0]; hexes.append("#%02x%02x%02x" % tuple(int(v) for v in rgb))
+    names = []
+    for h in hexes:
+        n = color_name(h)
+        if n not in names: names.append(n)
+    sky_frac = float(sky.mean()); gf = float(green.mean()); br = float(a.mean() / 255)
+    parts = ["building facade with " + ", ".join(names[:3]) + " walls"]
+    if sky_frac > 0.04:
+        sk = a[sky].reshape(-1, 3).mean(0); parts.append("warm sunset sky" if sk[0] > sk[2] + 8 else "deep blue sky" if sk[2] > 150 and br < 0.62 else "bright blue daytime sky")
+    parts.append("lush trees and greenery around" if gf > 0.12 else "some greenery" if gf > 0.04 else "minimal planting")
+    parts.append("night lighting with glowing windows" if br < 0.28 else "soft low-key lighting" if br < 0.4 else "bright natural daylight")
+    g = cv2.GaussianBlur(cv2.cvtColor(a, cv2.COLOR_RGB2GRAY), (0, 0), 1.2); e = (cv2.Canny(g, 60, 150) > 0).astype(np.float32)
+    sym = float((e * e[:, ::-1]).sum() / max(1.0, e.sum()))
+    parts.append("strongly symmetrical facade" if sym > 0.16 else "asymmetrical composition")
+    ev = (np.abs(cv2.Sobel(g, cv2.CV_32F, 1, 0)) > 50).astype(np.float32).mean(); eh = (np.abs(cv2.Sobel(g, cv2.CV_32F, 0, 1)) > 50).astype(np.float32).mean()
+    if ev > 1.5 * eh: parts.append("strong vertical fins and tall narrow elements")
+    elif eh > 1.5 * ev: parts.append("strong horizontal bands and slabs")
+    parts.append("photorealistic architectural exterior render")
+    return {"label": "From picture", "prompt": ", ".join(parts), "palette": hexes, "notes": "Measured from the picture: colours, sky, greenery, brightness, symmetry and line direction. Add materials and shapes you can see, then save."}

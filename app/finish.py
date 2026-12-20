@@ -314,7 +314,7 @@ def _opening_contrast(lab, box, kind):
 
 def _detect_kind(M, w0, h0, kind, lab=None):
     cands = []
-    aspects = (1.8, 2.3, 2.9, 3.6) if kind == "pointed" else (1.4, 1.8, 2.3, 3.0)
+    aspects = (1.8, 2.3, 2.9, 3.6) if kind == "pointed" else (1.2, 1.5, 1.9, 2.4)
     for w in range(max(8, int(w0 * 0.045)), int(w0 * 0.14) + 1, 3):
         for asp in aspects:
             h = int(w * asp)
@@ -322,14 +322,16 @@ def _detect_kind(M, w0, h0, kind, lab=None):
             T = _arch_template(w, h, kind=kind); sc = 1 - cv2.matchTemplate(M, T, cv2.TM_CCORR) / T.sum()
             ys, xs = np.where(sc < 0.08)
             cands += [(x, y, w, h, float(sc[y, x])) for y, x in zip(ys, xs)]
-    cands.sort(key=lambda c: -(c[2] * c[3]))      # larger first: mullion pairs inside an opening are smaller
     if lab is not None:                       # only openings that really differ from the wall around them may compete
         good, tried = [], 0
-        for c in cands:
-            tried += 1
-            if _opening_contrast(lab, c[:4], kind) >= 9: good.append(c)
-            if len(good) >= 400 or tried >= 4000: break
-        cands = good
+        for c in sorted(cands, key=lambda c: -(c[2] * c[3]))[:6000]:
+            con = _opening_contrast(lab, c[:4], kind)
+            if con >= 9: good.append((c, con))
+            if len(good) >= 600: break
+        good.sort(key=lambda t: -(min(t[1], 45.0) * (t[0][2] * t[0][3]) ** 0.5))   # clear contrast first, bigger breaks ties
+        cands = [t[0] for t in good]
+    else:
+        cands.sort(key=lambda c: -(c[2] * c[3]))
     keep = []; scores = {}
     for x, y, w, h, c in cands:
         ok = True
@@ -421,3 +423,21 @@ def add_reflection_ground(img, frac=0.12, wet=0.55):
     road = np.array(a[-max(3, H // 60):].reshape(-1, 3).mean(0), np.float32)
     strip = (src * wet + road * (1 - wet)) * fade * 0.85 + road * (1 - fade) * 0.15
     return Image.fromarray(np.vstack([a, np.clip(strip, 0, 255).astype(np.uint8)]))
+
+
+def reflect_glass(img, hull, sky=(150, 185, 225), strength=0.35, frame=True):
+    """Reflection only: keeps whatever is behind the glass (real windows, rooms) and lays a soft sky gradient
+    with a diagonal sheen over it. For openings that already show real detail."""
+    img = img.convert("RGB"); a = np.array(img).astype(np.float32); H, W = a.shape[:2]
+    m = cv2.GaussianBlur(hull.astype(np.float32), (0, 0), 1.2)[..., None]
+    ys, xs = np.nonzero(hull)
+    if len(ys) == 0: return img
+    y0, y1, x0, x1 = ys.min(), ys.max(), xs.min(), xs.max()
+    g = np.clip((np.arange(H)[:, None] - y0) / max(1, y1 - y0), 0, 1)
+    sheen = np.clip(1 - np.abs(((np.arange(W)[None, :] - x0) / max(1, x1 - x0) + g * 0.6) % 1.0 - 0.5) * 7, 0, 1)
+    refl = np.array(sky, np.float32)[None, None] * (1.0 - 0.45 * g)[..., None] + 255 * (sheen * 0.35)[..., None]
+    a = a * (1 - m * strength) + refl * m * strength
+    if frame:
+        ring = (cv2.dilate(hull, np.ones((5, 5), np.uint8)) - cv2.erode(hull, np.ones((5, 5), np.uint8))).astype(np.float32)[..., None]
+        a = a * (1 - ring * 0.35) + np.array((20, 20, 22), np.float32) * ring * 0.35
+    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))

@@ -31,3 +31,8 @@ Tested on: SketchUp facade, massing sketch, the Moliya reference, 14 example ren
 - Arch detection now requires the inside of an opening to differ from the wall around it, and caps opening height at 1/3 of the picture. On the brick apartment image it now returns nothing instead of wrong boxes; its round arches are still not found automatically (use the Arches tool). SketchUp: 3 of 5, AI render: 3 of 5.
 - Gate auto-detection was tried and dropped: vertical-bar density finds the right height but the wrong width, so it is not shipped.
 - Added: reflective ground strip, balcony starter objects (swing chair, pot plants), recipes, live preview, sky picker, plain-language notes on every step, a guided tour, 10 architecture styles + "my styles", 12 new materials.
+
+## Round 5
+- Arch ranking now puts openings with clear contrast first: the AI render now finds 5 of 5 pointed arches (was 3). The SketchUp facade still finds 3 of 5. The brick apartment image's small round arches are still missed (large pilaster look-alikes win); use the Arches tool.
+- Style from picture only measures colour, light, greenery, symmetry and line direction. It cannot name materials or shapes; add those yourself.
+- Phone layout checked for page overflow in an iPhone emulation only, not on a real phone.

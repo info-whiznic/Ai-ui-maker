@@ -4,7 +4,7 @@ from fastapi import FastAPI, File, Form, UploadFile, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 from . import edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
 from . import presets as presetmod
@@ -96,7 +96,7 @@ def config():
             "objects": {k: {"label": v["label"], "styles": list(v["styles"])} for k, v in OBJECTS.items()},
             "combos": {k: {"label": v["label"], "swatch": v["swatch"]} for k, v in COMBOS.items()},
             "textures": list(TEXTURES), "extras": EXTRAS,
-            "presets": {k: v["label"] for k, v in PRESETS.items()}, "style_groups": {"mood": [k for k in PRESETS if not k.startswith(("st_", "my_"))],
+            "presets": {k: v["label"] for k, v in PRESETS.items()}, "style_prompts": {k: v["prompt"] for k, v in PRESETS.items()}, "style_groups": {"mood": [k for k in PRESETS if not k.startswith(("st_", "my_"))],
                 "architecture": [k for k in PRESETS if k.startswith("st_")], "mine": [k for k in PRESETS if k.startswith("my_")]}}
 
 
@@ -1355,6 +1355,15 @@ def _match_params(**kw):
         kw["sky_rect"] = tuple(max(0.0, min(1.0, float(v))) for v in sb) if sb else None
     except Exception:
         raise HTTPException(400, "sky_box must be [x0, y0, x1, y1] as fractions of the reference")
+    def box(key, n):
+        try:
+            v = json.loads(kw.get(key) or "null")
+            return tuple(float(x) for x in v[:n]) if v else None
+        except Exception:
+            raise HTTPException(400, f"{key} must be a list of {n} numbers")
+    kw["gate_rect"], kw["gate_ref_rect"], kw["plate_rect"] = box("gate_box", 4), box("gate_ref_box", 4), box("plate_box", 4)
+    if kw.get("glass_style") not in ("dark", "reflect", "none"):
+        raise HTTPException(400, "glass_style must be dark, reflect or none")
     return kw
 
 
@@ -1391,9 +1400,22 @@ def _apply_match(img, ref, P, gls=None, soff=None, scale=1.0):
             bx, kd = finishmod.detect_arches(out, kind=P["arch_kind"] if P["arch_kind"] in ("pointed", "round") else "auto", return_kind=True)
             ms = finishmod.arch_masks(out, bx, kd) if bx else []
             if not ms: notes.append("Arches: none found automatically (soft shading or textured walls hide the outline). Use 'Detect arches → drag to fix' or draw them.")
-        for m in ms: out = finishmod.dark_glass(out, m)
+        gs = P.get("glass_style", "dark")
+        for m in ms:
+            if gs == "dark": out = finishmod.dark_glass(out, m)
+            elif gs == "reflect": out = finishmod.reflect_glass(out, m)
         for m in ms: out = finishmod.glow_outline(out, m, strength=0.8)
-        if ms: steps.append(f"{len(ms)} arches (glass + glow)")
+        if ms: steps.append(f"{len(ms)} arches ({'dark glass' if gs == 'dark' else 'reflection only' if gs == 'reflect' else 'outline only'} + glow)")
+    if P.get("gate_rect"):
+        gx, gy, gw, gh = sc(P["gate_rect"]); gm = Image.new("L", out.size, 0); ImageDraw.Draw(gm).rectangle((gx, gy, gx + gw, gy + gh), fill=255)
+        if P.get("gate_ref_rect") and P["gate_ref_rect"][2] > P["gate_ref_rect"][0] + 0.01:
+            r = P["gate_ref_rect"]; tex = ref.crop((int(r[0] * ref.width), int(r[1] * ref.height), int(r[2] * ref.width), int(r[3] * ref.height)))
+            out = pipeline.apply_texture(out, gm, tex, "fit", 1.0, 1.0, 0.35); steps.append("gate pasted from the reference")
+        else:
+            notes.append("Gate: a gate box is placed but no gate area was picked on the reference, so it was left alone.")
+    if P.get("plate_rect") and P.get("plate_text"):
+        px, py, pw, ph = sc(P["plate_rect"]); pm = Image.new("L", out.size, 0); ImageDraw.Draw(pm).rectangle((px, py, px + pw, py + ph), fill=255)
+        out = pipeline.add_text(out, pm, P["plate_text"], "Serif", (46, 46, 50), "raised", "center"); steps.append("name plate text")
     if P["remove_list"]:
         for b in P["remove_list"]: out = finishmod.remove_region(out, tuple(int(v) for v in sc(b)))
         steps.append("removed object")
@@ -1419,6 +1441,7 @@ async def api_match_reference(
     downlights: int = Form(0), soffit: UploadFile = File(None), glass: UploadFile = File(None), trim: int = Form(0),
     lamps: str = Form("[]"), upscale: int = Form(0), arches: int = Form(0), arch_kind: str = Form("auto"), arch_boxes: str = Form("[]"),
     remove_boxes: str = Form("[]"), sky_box: str = Form("null"), reflect_pad: float = Form(0.0),
+    glass_style: str = Form("dark"), gate_box: str = Form("null"), gate_ref_box: str = Form("null"), plate_box: str = Form("null"), plate_text: str = Form(""),
 ):
     """Pull a render toward a reference image: sky, side foliage, colour grade, arches, wet road and more.
     The result lists in plain words which steps ran and why any did nothing."""
@@ -1427,7 +1450,8 @@ async def api_match_reference(
     soff = await _read_mask(soffit) if soffit is not None and soffit.filename and downlights > 0 else None
     gls = await _read_mask(glass) if glass is not None and glass.filename and (trim or arches == 2) else None
     P = _match_params(grade=grade, swap_sky=swap_sky, foliage=foliage, road=road, base_y=base_y, downlights=downlights, trim=trim, lamps=lamps,
-                      arches=arches, arch_kind=arch_kind, arch_boxes=arch_boxes, remove_boxes=remove_boxes, sky_box=sky_box, reflect_pad=reflect_pad)
+                      arches=arches, arch_kind=arch_kind, arch_boxes=arch_boxes, remove_boxes=remove_boxes, sky_box=sky_box, reflect_pad=reflect_pad,
+                      glass_style=glass_style, gate_box=gate_box, gate_ref_box=gate_ref_box, plate_box=plate_box, plate_text=plate_text)
 
     def work(progress, job):
         out, steps, notes = _apply_match(img, ref, P, gls, soff)
@@ -1442,7 +1466,7 @@ async def api_match_preview(
     source: str = Form(...), reference: UploadFile = File(...),
     grade: float = Form(0.7), swap_sky: int = Form(1), foliage: int = Form(1), road: float = Form(0.0), base_y: float = Form(0.9),
     arches: int = Form(0), arch_kind: str = Form("auto"), arch_boxes: str = Form("[]"), sky_box: str = Form("null"), reflect_pad: float = Form(0.0),
-    glass: UploadFile = File(None),
+    glass: UploadFile = File(None), glass_style: str = Form("dark"), gate_box: str = Form("null"), gate_ref_box: str = Form("null"), plate_box: str = Form("null"), plate_text: str = Form(""),
 ):
     """Fast, small preview of the same steps (no job, no GPU): used for the live preview while toggling options."""
     name, img = _load_source(source)
@@ -1451,7 +1475,8 @@ async def api_match_preview(
     rk = min(1.0, 800.0 / max(ref.size)); ref = ref.resize((max(1, int(ref.width * rk)), max(1, int(ref.height * rk)))) if rk < 1 else ref
     gls = (await _read_mask(glass)).resize(small.size) if glass is not None and glass.filename and arches == 2 else None
     P = _match_params(grade=grade, swap_sky=swap_sky, foliage=foliage, road=road, base_y=base_y, downlights=0, trim=0, lamps="[]",
-                      arches=arches, arch_kind=arch_kind, arch_boxes=arch_boxes, remove_boxes="[]", sky_box=sky_box, reflect_pad=reflect_pad)
+                      arches=arches, arch_kind=arch_kind, arch_boxes=arch_boxes, remove_boxes="[]", sky_box=sky_box, reflect_pad=reflect_pad,
+                      glass_style=glass_style, gate_box=gate_box, gate_ref_box=gate_ref_box, plate_box=plate_box, plate_text=plate_text)
     out, steps, notes = _apply_match(small, ref, P, gls, None, scale=k)
     fn = f"prev_{uuid.uuid4().hex[:8]}.jpg"; out.save(OUT / fn, quality=82)
     return {"url": f"/outputs/{fn}", "steps": steps, "notes": notes}
@@ -1482,3 +1507,50 @@ def api_delete_style(key: str):
     if not presetmod.delete_custom(key):
         raise HTTPException(404, "Only your own styles can be deleted")
     return {"ok": True}
+
+
+@app.post("/api/place_spots")
+async def api_place_spots(
+    source: str = Form(...), spots: str = Form(...), library_id: str = Form(""), photo: UploadFile = File(None),
+    anchor: str = Form("bottom"), shadow: int = Form(1), match: float = Form(0.5), upscale: int = Form(0),
+):
+    """Drop one object at each clicked spot. spots = JSON [[x, y, height], ...] as fractions of the picture:
+    (x, y) is where the object stands (or hangs from) and height is its size as a fraction of picture height. No AI pass: instant."""
+    name, img = _load_source(source)
+    try:
+        pts = [(float(a), float(b), float(c)) for a, b, c in json.loads(spots)][:20]
+        assert pts
+    except Exception:
+        raise HTTPException(400, "spots must be a non-empty JSON list of [x, y, height] fractions")
+    if library_id:
+        lf = LIBDIR / f"{Path(library_id).name}.png"
+        if not lf.is_file():
+            raise HTTPException(400, "Unknown library object")
+        ph = Image.open(lf)
+    elif photo is not None and photo.filename:
+        ph = Image.open(io.BytesIO(await photo.read()))
+    else:
+        raise HTTPException(400, "Choose an object from the library or upload a photo.")
+    anchor = anchor if anchor in ("bottom", "top", "center") else "bottom"
+
+    def work(progress, job):
+        cut = pipeline.cutout(ph); bb = cut.getchannel("A").point(lambda v: 255 if v > 24 else 0).getbbox() or (0, 0, cut.width, cut.height)
+        asp = (bb[2] - bb[0]) / max(1, bb[3] - bb[1]); out = img
+        for fx, fy, fh in pts:
+            h = max(8, int(max(0.02, min(fh, 0.9)) * img.height)); w = max(8, int(h * asp)); cx, cy = fx * img.width, fy * img.height
+            box = (int(cx - w / 2), int(cy - h) if anchor == "bottom" else int(cy) if anchor == "top" else int(cy - h / 2))
+            m = Image.new("L", img.size, 0); ImageDraw.Draw(m).rectangle((box[0], box[1], box[0] + w, box[1] + h), fill=255)
+            out, _ = pipeline.composite_object(out, cut, m, anchor, bool(shadow), max(0.0, min(match, 1.0)), 1.0)
+        progress(job["total"])
+        yield _maybe_up(out, upscale), 0, f"{len(pts)} object(s) placed", "placed objects at clicked spots"
+    return _start_simple_job({"kind": "inpaint", "object": "spots", "source": name}, 1, "Placing objects", work)
+
+
+@app.post("/api/style_from_image")
+async def api_style_from_image(image: UploadFile = File(...)):
+    """Describe a building picture as a style: palette, light, greenery, symmetry, openings. You edit the text before saving."""
+    try:
+        im = Image.open(io.BytesIO(await image.read())).convert("RGB")
+    except Exception:
+        raise HTTPException(400, "Could not read that picture")
+    return presetmod.describe_image(im)
