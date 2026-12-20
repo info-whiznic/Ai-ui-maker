@@ -642,3 +642,13 @@ def test_finish_grade_and_foliage_run():
     out = finish.grade_to_reference(a, r, 1.0)
     assert out.size == a.size and out.getpixel((60, 80)) != (200, 190, 180)
     assert finish.wet_road(a, 0.8, 0.5).size == a.size
+
+
+def test_finish_arch_glass_glow_and_remove():
+    from app import finish
+    img = Image.new("RGB", (200, 300), (210, 190, 170))
+    h = finish.pointed_arch((300, 200), 60, 140, 40, 110, 250)
+    assert h.sum() > 5000
+    out = finish.dark_glass(img, h); assert out.getpixel((100, 200))[0] < 150
+    assert finish.glow_outline(out, h).size == img.size
+    assert finish.remove_region(out, (10, 10, 30, 30)).size == img.size

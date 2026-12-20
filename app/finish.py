@@ -187,3 +187,66 @@ def add_wall_lamps(img, points, color=(255, 210, 140), size=None, strength=1.0):
         a += cone[..., None] * np.array(color, np.float32) / 255 * 120 * strength
         cv2.rectangle(a, (int(x - size / 2), int(y - size * 0.9)), (int(x + size / 2), int(y + size * 0.9)), (25, 25, 28), -1)
     return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+
+
+def arch_hulls(mask, min_area=400, close=15):
+    """Split a selection into separate filled arch shapes (one convex hull per blob)."""
+    m = (np.array(mask) > 127).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((close, close), np.uint8))
+    cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    out = []
+    for c in cs:
+        if cv2.contourArea(c) > min_area:
+            h = np.zeros_like(m); cv2.fillPoly(h, [cv2.convexHull(c)], 1); out.append(h)
+    return out
+
+
+def dark_glass(img, hull, tint=(34, 40, 48), amount=0.72, frame=None, mullions=3, sky=None):
+    """Make an opening read as dark reflective glass with a black steel frame and thin mullion grid."""
+    img = img.convert("RGB"); a = np.array(img).astype(np.float32); H, W = a.shape[:2]
+    m = hull.astype(np.uint8); ys, xs = np.nonzero(m)
+    if len(ys) == 0: return img
+    y0, y1, x0, x1 = ys.min(), ys.max(), xs.min(), xs.max()
+    f = frame or max(2, int((x1 - x0) / 22))
+    inner = cv2.erode(m, np.ones((2 * f + 1, 2 * f + 1), np.uint8))
+    soft = cv2.GaussianBlur(inner.astype(np.float32), (0, 0), 1.2)[..., None]
+    # vertical gradient: lighter reflection near the top, dark towards the bottom
+    g = np.linspace(1.0, 0.0, H, dtype=np.float32)[:, None, None]
+    base = np.array(tint, np.float32)[None, None] * (0.6 + 0.8 * (1 - g)) + (np.array(sky or (120, 150, 190), np.float32)[None, None] * 0.35 * g)
+    lum = a.mean(2, keepdims=True) / 255
+    glass = base + lum * 55                                  # keep some of the interior detail
+    a = a * (1 - soft * amount) + glass * soft * amount
+    frame_zone = (m - inner).astype(np.float32)[..., None]
+    a = a * (1 - frame_zone * 0.92) + np.array((18, 18, 20), np.float32) * frame_zone * 0.92
+    lines = np.zeros((H, W), np.uint8)
+    for i in range(1, mullions + 1): cv2.line(lines, (x0 + (x1 - x0) * i // (mullions + 1), y0), (x0 + (x1 - x0) * i // (mullions + 1), y1), 1, max(1, f // 2))
+    for yy in np.linspace(y0 + (y1 - y0) * .3, y1, 4)[:-1]: cv2.line(lines, (x0, int(yy)), (x1, int(yy)), 1, max(1, f // 2))
+    lines = (lines * m).astype(np.float32)[..., None]
+    a = a * (1 - lines * .9) + np.array((18, 18, 20), np.float32) * lines * .9
+    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+
+
+def glow_outline(img, hull, color=(255, 226, 170), width=None, strength=0.9):
+    """Warm LED line just outside one opening only (no merging between neighbours)."""
+    img = img.convert("RGB"); H, W = hull.shape; w = int(width or max(2, W / 300))
+    edge = (cv2.dilate(hull, np.ones((2 * w + 1, 2 * w + 1), np.uint8)) - cv2.erode(hull, np.ones((3, 3), np.uint8))).astype(np.float32)
+    glow = cv2.GaussianBlur(edge, (0, 0), w * 2.5) * 1.1 + cv2.GaussianBlur(edge, (0, 0), 0.8)
+    a = np.array(img).astype(np.float32) + np.clip(glow, 0, 1)[..., None] * np.array(color, np.float32) * strength
+    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+
+
+def remove_region(img, box, pad=6):
+    """Paint out an unwanted object (e.g. a hallucinated car) by filling from surrounding pixels."""
+    img = img.convert("RGB"); a = np.array(img); H, W = a.shape[:2]
+    x0, y0, x1, y1 = box; m = np.zeros((H, W), np.uint8); m[max(0, y0 - pad):y1 + pad, max(0, x0 - pad):x1 + pad] = 255
+    return Image.fromarray(cv2.inpaint(a, m, 9, cv2.INPAINT_TELEA))
+
+
+def pointed_arch(shape, x0, x1, apex_y, spring_y, base_y, n=40):
+    """Filled gothic/pointed arch mask (H, W) uint8 from a bounding box, spring line and apex."""
+    H, W = shape; xm = (x0 + x1) / 2
+    t = np.linspace(0, 1, n)
+    left = [(x0 + (xm - x0) * (u ** 2.2), spring_y + (apex_y - spring_y) * u) for u in t]   # curve bows outward then meets at the point
+    right = [(x1 - (x1 - xm) * (u ** 2.2), spring_y + (apex_y - spring_y) * u) for u in t]
+    pts = [(x0, base_y)] + left + right[::-1] + [(x1, base_y)]
+    m = np.zeros((H, W), np.uint8); cv2.fillPoly(m, [np.array(pts, np.int32)], 1); return m

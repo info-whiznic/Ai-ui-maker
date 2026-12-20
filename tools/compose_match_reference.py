@@ -22,7 +22,7 @@ def rect(x0,y0,x1,y1):
     m=Image.new('L',inp.size,0); ImageDraw.Draw(m).rectangle((x0,y0,x1,y1),fill=255); return tomask(m)
 gate_m=rect(395,862,672,1030); plate_m=rect(185,880,285,1000)
 sk_in=segment.auto_sky(inp,5)[0]; ib=finish.building_box(inp,sk_in); ib=(int(ib[0]*k),int(ib[1]*k),int(ib[2]*k),int(ib[3]*k)); print('input building box (render px)',ib)
-out=rend
+out=finish.remove_region(rend,(312,706,384,732),8)   # hallucinated car
 # 1) exact jaali gate + name plate (real text)
 tex=ref.crop((565,1092,880,1310)); out=pipeline.apply_texture(out,gate_m,tex,'fit',1.0,1.0,0.35)
 out=pipeline.add_text(out,plate_m,"Moliya\nFamily","Serif",(46,46,50),"raised","center")
@@ -31,8 +31,10 @@ out,_=finish.sky_from_reference(out,ref,0.25)
 out,sc=finish.add_foliage_from_reference(out,ref,ref_box=(245,1000,150,1360),img_box=ib); print('foliage scale',round(sc,2))
 out=finish.grade_to_reference(out,ref,0.75)
 # 3) glass, light outline on arches, wall lamps, wet road
-out=glass.glass_effect(out,glass_m,'day',0.5,0.3,0.3,env='scene',horizon=0.6,room=True)
-out=finish.add_trim_glow(out,glass_m,strength=0.55)
+ARCHES=[(128,178,388,440,515),(193,240,357,420,512),(258,315,293,380,512),(332,383,350,412,510),(398,452,375,430,505)]
+hulls=[finish.pointed_arch((RH,RW),*[int(v*RW/608) if i<2 else int(v*RH/768) for i,v in enumerate(a)]) for a in ARCHES]
+for h in hulls: out=finish.dark_glass(out,h)
+for h in hulls: out=finish.glow_outline(out,h,strength=0.8)
 out=finish.wet_road(out,0.935,0.5)
 out.save(sys.argv[2])
 st=scoring.structure_score(inp.resize((RW,RH)),out); col,_=scoring.color_score(out,ref,[]); print('structure',st,'colour',col)
