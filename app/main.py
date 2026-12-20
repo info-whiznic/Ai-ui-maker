@@ -17,6 +17,66 @@ JOBS = {}                     # job_id -> state (in memory)
 GPU_LOCK = threading.Lock()   # one render at a time; extra jobs wait as "queued"
 HISTORY = OUT / "history.json"
 _hist_lock = threading.Lock()
+JOBDIR = OUT / "jobs"; JOBDIR.mkdir(exist_ok=True)
+LIBDIR = OUT / "library"; LIBDIR.mkdir(exist_ok=True)
+APP_PASSWORD = os.getenv("APP_PASSWORD", "")                 # set to require a password (HTTP Basic, any username)
+MAX_UPLOAD_MB = float(os.getenv("MAX_UPLOAD_MB", "25"))
+RETENTION_DAYS = float(os.getenv("RETENTION_DAYS", "0"))     # 0 = keep everything
+
+
+def _persist(job):
+    """Write job state to disk so finished jobs (and the fact that one was interrupted) survive a restart."""
+    try:
+        (JOBDIR / f"{job['id']}.json").write_text(json.dumps({k: v for k, v in job.items() if k != "cancel"}))
+    except Exception:
+        pass
+
+
+def _restore_jobs():
+    files = sorted(JOBDIR.glob("*.json"), key=lambda f: f.stat().st_mtime)[-100:]
+    for f in files:
+        try:
+            j = json.loads(f.read_text())
+        except Exception:
+            continue
+        if j.get("status") in ("queued", "running"):        # the server died mid-job
+            j["status"], j["stage"], j["error"] = "error", "Interrupted", "Interrupted by a server restart. Run it again."
+            j["finished"] = time.time()
+        j["cancel"] = False
+        JOBS[j["id"]] = j
+
+
+def _cleanup_old():
+    if RETENTION_DAYS <= 0:
+        return
+    cutoff = time.time() - RETENTION_DAYS * 86400
+    for f in OUT.iterdir():
+        if f.is_file() and f.name != "history.json" and f.suffix in (".png", ".jpg") and f.stat().st_mtime < cutoff:
+            f.unlink(missing_ok=True)
+
+
+@app.middleware("http")
+async def guard(request, call_next):
+    from fastapi.responses import JSONResponse, Response
+    if APP_PASSWORD:
+        import base64, secrets
+        ok = False
+        h = request.headers.get("authorization", "")
+        if h.lower().startswith("basic "):
+            try:
+                pw = base64.b64decode(h[6:]).decode().split(":", 1)[-1]
+                ok = secrets.compare_digest(pw, APP_PASSWORD)
+            except Exception:
+                ok = False
+        if not ok:
+            return Response("Password required", 401, headers={"WWW-Authenticate": 'Basic realm="AI Facade Render Maker"'})
+    cl = request.headers.get("content-length")
+    if cl and cl.isdigit() and int(cl) > MAX_UPLOAD_MB * 1024 * 1024:
+        return JSONResponse({"detail": f"Upload too large (max {MAX_UPLOAD_MB:g} MB)"}, status_code=413)
+    return await call_next(request)
+
+
+_restore_jobs(); _cleanup_old()
 app.mount("/outputs", StaticFiles(directory=OUT), name="outputs")
 
 
@@ -89,6 +149,7 @@ async def generate(
             if r["mask"].size == src.size:
                 r["mask"] = r["mask"].crop(box)
         src = src.crop(box)
+    src.save(OUT / f"{sid}_crop.png")                      # for the before/after slider
     mode_list = [m for m in modes.split(",") if m in ("canny", "depth")] or ["canny"]
     keys = [p for p in presets.split(",") if p in PRESETS] or ["dusk"]
     per_preset = max(1, min(per_preset, 4))
@@ -108,8 +169,9 @@ async def generate(
     job = {"id": uuid.uuid4().hex[:10], "source_id": sid, "status": "queued", "done": 0.0,
            "total": float(len(keys) * len(combo_keys) * per_preset * eff_steps), "options": [], "control_maps": {},
            "error": None, "cancel": False, "created": time.time(), "started": None,
-           "finished": None, "settings": settings, "stage": "Waiting for GPU"}
-    JOBS[job["id"]] = job
+           "finished": None, "settings": settings, "stage": "Waiting for GPU",
+           "input_url": f"/outputs/{sid}_crop.png"}
+    JOBS[job["id"]] = job; _persist(job)
     threading.Thread(target=_run_job, daemon=True, args=(
         job, src, keys, prompt, custom_dict, combo_keys, negative, mode_list, per_preset, seed, steps, guidance,
         control_scale, engine, ref_img, regions, ref_scale, upscale)).start()
@@ -129,7 +191,7 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
         with GPU_LOCK:
             if job["cancel"]:
                 raise InterruptedError("cancelled")
-            job["status"], job["started"] = "running", time.time()
+            job["status"], job["started"] = "running", time.time(); _persist(job)
             for key in keys:
               seeds = [seed + i if seed >= 0 else random.randint(0, 2**31 - 1) for i in range(per_preset)]  # same seeds for every combo => comparable
               for ck in combo_keys:
@@ -161,11 +223,11 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
         job["status"], job["stage"] = "cancelled", "Cancelled"
     except Exception as e:  # surface model-download / CUDA errors in the UI
         job["status"], job["error"], job["stage"] = "error", f"{type(e).__name__}: {e}", "Failed"
-    job["finished"] = time.time()
+    job["finished"] = time.time(); _persist(job)
     if job["options"]:
         with _hist_lock:
             hist = json.loads(HISTORY.read_text()) if HISTORY.exists() else []
-            hist.insert(0, {"id": job["id"], "source_id": sid, "time": job["finished"],
+            hist.insert(0, {"id": job["id"], "source_id": sid, "input_url": job.get("input_url", ""), "time": job["finished"],
                             "status": job["status"], "seconds": round(job["finished"] - job["started"], 1),
                             "settings": job["settings"], "options": job["options"]})
             HISTORY.write_text(json.dumps(hist[:50]))
@@ -173,9 +235,10 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
 
 def _public(job):
     d = {k: v for k, v in job.items() if k != "cancel"}
-    queued = [j for j in JOBS.values() if j["status"] == "queued" and j["created"] < job["created"]]
-    d["queue_position"] = len(queued) + 1 if job["status"] == "queued" else 0
-    d["elapsed"] = round((job["finished"] or time.time()) - job["started"], 1) if job["started"] else 0
+    queued = [j for j in JOBS.values() if j.get("status") == "queued" and j.get("created", 0) < job.get("created", 0)]
+    d["queue_position"] = len(queued) + 1 if job.get("status") == "queued" else 0
+    d["elapsed"] = round((job.get("finished") or time.time()) - job["started"], 1) if job.get("started") else 0
+    d.setdefault("control_maps", {}); d.setdefault("options", []); d.setdefault("stage", "")
     return d
 
 
@@ -213,7 +276,7 @@ def _start_simple_job(settings, total, stage, work):
     job = {"id": uuid.uuid4().hex[:10], "source_id": settings.get("source", ""), "status": "queued", "done": 0.0,
            "total": float(max(total, 1)), "options": [], "control_maps": {}, "error": None, "cancel": False,
            "created": time.time(), "started": None, "finished": None, "settings": settings, "stage": "Waiting for GPU"}
-    JOBS[job["id"]] = job
+    JOBS[job["id"]] = job; _persist(job)
 
     def progress(n):
         if job["cancel"]:
@@ -225,7 +288,7 @@ def _start_simple_job(settings, total, stage, work):
             with GPU_LOCK:
                 if job["cancel"]:
                     raise InterruptedError("cancelled")
-                job["status"], job["started"], job["stage"] = "running", time.time(), stage
+                job["status"], job["started"], job["stage"] = "running", time.time(), stage; _persist(job)
                 for im, sd, label, prompt in work(progress, job):
                     fn = f"{uuid.uuid4().hex[:10]}_obj_{sd}.png"; im.save(OUT / fn)
                     job["options"].append({"preset": "inpaint", "kind": "inpaint", "label": label, "seed": sd,
@@ -236,7 +299,7 @@ def _start_simple_job(settings, total, stage, work):
             job["status"], job["stage"] = "cancelled", "Cancelled"
         except Exception as e:
             job["status"], job["error"], job["stage"] = "error", f"{type(e).__name__}: {e}", "Failed"
-        job["finished"] = time.time()
+        job["finished"] = time.time(); _persist(job)
         if job["options"]:
             with _hist_lock:
                 hist = _read_history()
@@ -294,7 +357,9 @@ async def inpaint_object(
 @app.post("/api/place_object")
 async def place_object(
     source: str = Form(...), mask: UploadFile = File(...),
-    photo: UploadFile = File(...),         # photo of the real object (PNG with transparency is best; plain background also works)
+    photo: UploadFile = File(None),        # photo of the real object (PNG with transparency is best; plain background also works)
+    library_id: str = Form(""),            # or a saved object from the library
+    save_as: str = Form(""),               # give a name to also save this object (cut-out) to the library
     anchor: str = Form("bottom"),          # bottom = stands on a floor, top = hangs from above, center
     scale: float = Form(1.0), shadow: int = Form(1), match: float = Form(0.5),
     harmonize: int = Form(1),              # 1 = light AI pass so lighting/edges blend into the scene
@@ -304,7 +369,15 @@ async def place_object(
     if engine not in pipeline.ENGINES:
         raise HTTPException(400, "Unknown engine")
     mk = await _read_mask(mask)
-    ph = Image.open(io.BytesIO(await photo.read()))
+    if library_id:
+        lf = LIBDIR / f"{Path(library_id).name}.png"
+        if not lf.is_file():
+            raise HTTPException(400, "Unknown library object")
+        ph = Image.open(lf)
+    elif photo is not None and photo.filename:
+        ph = Image.open(io.BytesIO(await photo.read()))
+    else:
+        raise HTTPException(400, "Upload an object photo or choose one from the library.")
     anchor = anchor if anchor in ("bottom", "top", "center") else "bottom"
     eff = steps or pipeline.ENGINES[engine]["steps"]
     hs = max(0.15, min(harmonize_strength, 0.6))
@@ -312,6 +385,8 @@ async def place_object(
     def work(progress, job):
         job["stage"] = "Cutting out and placing object"
         cut = pipeline.cutout(ph)
+        if save_as.strip() and not library_id:
+            _library_save(save_as, cut)
         comp, alpha = pipeline.composite_object(img, cut, mk, anchor, bool(shadow), max(0.0, min(match, 1.0)), scale)
         if harmonize and not pipeline.MOCK:
             job["stage"] = "Blending lighting (AI)"
@@ -372,3 +447,87 @@ def export_spec(job_id: str, index: int):
     from fastapi.responses import PlainTextResponse
     return PlainTextResponse(build_spec(h, h["options"][index]), media_type="text/markdown",
                              headers={"Content-Disposition": f'attachment; filename="render_spec_{job_id}_{index}.md"'})
+
+
+# ---------- object library (cut-outs you reuse) ----------
+def _slug(name):
+    import re
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or uuid.uuid4().hex[:8]
+
+
+def _library_save(name, cut):
+    lid = _slug(name)
+    cut.save(LIBDIR / f"{lid}.png")
+    (LIBDIR / f"{lid}.json").write_text(json.dumps({"id": lid, "name": name.strip()}))
+    return lid
+
+
+@app.get("/api/library")
+def library_list():
+    items = []
+    for f in sorted(LIBDIR.glob("*.json")):
+        try:
+            d = json.loads(f.read_text())
+        except Exception:
+            continue
+        if (LIBDIR / f"{d['id']}.png").is_file():
+            items.append({"id": d["id"], "name": d["name"], "url": f"/outputs/library/{d['id']}.png"})
+    return items
+
+
+@app.post("/api/library")
+async def library_add(name: str = Form(...), photo: UploadFile = File(...)):
+    cut = pipeline.cutout(Image.open(io.BytesIO(await photo.read())))
+    return {"id": _library_save(name, cut)}
+
+
+@app.delete("/api/library/{lid}")
+def library_delete(lid: str):
+    lid = Path(lid).name
+    for ext in ("png", "json"):
+        (LIBDIR / f"{lid}.{ext}").unlink(missing_ok=True)
+    return {"ok": True}
+
+
+# ---------- exact texture paste and real text (no AI) ----------
+@app.post("/api/apply_texture")
+async def apply_texture(
+    source: str = Form(...), mask: UploadFile = File(...), texture: UploadFile = File(...),
+    mode: str = Form("fit"), scale: float = Form(1.0), blend: float = Form(1.0), keep_shading: float = Form(0.8),
+    upscale: int = Form(0),
+):
+    name, img = _load_source(source)
+    mk = await _read_mask(mask)
+    tex = Image.open(io.BytesIO(await texture.read()))
+    mode = mode if mode in ("fit", "tile") else "fit"
+
+    def work(progress, job):
+        out = pipeline.apply_texture(img, mk, tex, mode, scale, blend, keep_shading)
+        progress(job["total"])
+        yield (pipeline.upscale(out) if upscale else out), 0, "Your texture", f"texture pasted ({mode})"
+    return _start_simple_job({"kind": "inpaint", "object": "texture", "source": name}, 1, "Applying texture", work)
+
+
+@app.post("/api/add_text")
+async def add_text(
+    source: str = Form(...), mask: UploadFile = File(...), text: str = Form(...),
+    font: str = Form("Serif"), color: str = Form("#282828"), style: str = Form("raised"),
+    align: str = Form("center"), upscale: int = Form(0),
+):
+    name, img = _load_source(source)
+    mk = await _read_mask(mask)
+    if not text.strip() or len(text) > 120:
+        raise HTTPException(400, "Enter the text (up to 120 characters).")
+    c = color.lstrip("#")
+    try:
+        rgb = tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+    except Exception:
+        raise HTTPException(400, "Bad colour")
+    style = style if style in ("flat", "raised", "engraved", "glow") else "raised"
+    align = align if align in ("left", "center", "right") else "center"
+
+    def work(progress, job):
+        out = pipeline.add_text(img, mk, text, font, rgb, style, align)
+        progress(job["total"])
+        yield (pipeline.upscale(out) if upscale else out), 0, "Text", text
+    return _start_simple_job({"kind": "inpaint", "object": "text", "source": name}, 1, "Adding text", work)

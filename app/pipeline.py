@@ -362,3 +362,106 @@ def composite_object(img: Image.Image, obj: Image.Image, mask: Image.Image, anch
     out.paste(obj.convert("RGB"), (ox, oy), obj.getchannel("A"))
     full_a = Image.new("L", img.size, 0); full_a.paste(obj.getchannel("A"), (ox, oy))
     return out, full_a
+
+
+# ---------- Exact texture paste and real text (no AI, deterministic) ----------
+FONT_FILES = {
+    "Sans": ["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "Arial.ttf"],
+    "Sans bold": ["DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "Arial Bold.ttf"],
+    "Serif": ["DejaVuSerif.ttf", "LiberationSerif-Regular.ttf", "Times New Roman.ttf"],
+    "Serif bold": ["DejaVuSerif-Bold.ttf", "LiberationSerif-Bold.ttf"],
+    "Italic": ["DejaVuSerif-Italic.ttf", "LiberationSerif-Italic.ttf", "DejaVuSans-Oblique.ttf"],
+    "Mono": ["DejaVuSansMono.ttf", "LiberationMono-Regular.ttf"],
+}
+
+
+def _font(name, size):
+    from PIL import ImageFont
+    for f in FONT_FILES.get(name, FONT_FILES["Sans"]):
+        try:
+            return ImageFont.truetype(f, size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size)
+
+
+def _mask_box(mask, size):
+    mask = mask.convert("L").resize(size, Image.LANCZOS)
+    box = mask.point(lambda v: 255 if v > 127 else 0).getbbox()
+    if not box:
+        raise ValueError("Paint the area first.")
+    return mask, box
+
+
+def apply_texture(img, mask, tex, mode="fit", scale=1.0, blend=1.0, keep_shading=0.8):
+    """Paste an exact texture/pattern (e.g. a jaali panel photo) into the painted area.
+    mode: fit = stretch to the painted box | tile = repeat at `scale` x box width.
+    keep_shading (0-1) re-applies the render's own light/shadow so the pasted texture sits in the scene."""
+    img = img.convert("RGB")
+    mask, (x0, y0, x1, y1) = _mask_box(mask, img.size)
+    bw, bh = x1 - x0, y1 - y0
+    tex = tex.convert("RGB")
+    if mode == "tile":
+        tw = max(8, int(bw * max(0.05, scale) / 3)); th = max(8, int(tex.height * tw / tex.width))
+        tile = tex.resize((tw, th), Image.LANCZOS)
+        layer = Image.new("RGB", (bw, bh))
+        for yy in range(0, bh, th):
+            for xx in range(0, bw, tw):
+                layer.paste(tile, (xx, yy))
+    else:
+        layer = tex.resize((bw, bh), Image.LANCZOS)
+    region = img.crop((x0, y0, x1, y1))
+    if keep_shading > 0:
+        lum = np.array(ImageOps.grayscale(region)).astype(np.float32)
+        lum = cv2.GaussianBlur(lum, (0, 0), max(2, bw / 60))
+        shade = np.clip(lum / max(lum.mean(), 1.0), 0.55, 1.45)
+        shade = 1 + (shade - 1) * float(keep_shading)
+        layer = Image.fromarray(np.clip(np.array(layer).astype(np.float32) * shade[..., None], 0, 255).astype(np.uint8))
+    soft = mask.crop((x0, y0, x1, y1)).filter(ImageFilter.GaussianBlur(1.2)).point(lambda v: int(v * max(0.0, min(blend, 1.0))))
+    out = img.copy()
+    out.paste(layer, (x0, y0), soft)
+    return out
+
+
+def add_text(img, mask, text, font="Serif", color=(40, 40, 40), style="raised", align="center", spacing=1.1):
+    """Render real text inside the painted box (auto-sized). style: flat | raised | engraved | glow."""
+    img = img.convert("RGB")
+    mask, (x0, y0, x1, y1) = _mask_box(mask, img.size)
+    bw, bh = x1 - x0, y1 - y0
+    text = text.strip() or " "
+    draw0 = ImageDraw.Draw(Image.new("L", (4, 4)))
+    lo, hi = 6, max(8, bh)
+    while lo < hi:                                   # largest font size that fits the box
+        mid = (lo + hi + 1) // 2
+        f = _font(font, mid)
+        bb = draw0.multiline_textbbox((0, 0), text, font=f, spacing=int(mid * (spacing - 1)), align=align)
+        if bb[2] - bb[0] <= bw * 0.96 and bb[3] - bb[1] <= bh * 0.96:
+            lo = mid
+        else:
+            hi = mid - 1
+    f = _font(font, lo)
+    bb = draw0.multiline_textbbox((0, 0), text, font=f, spacing=int(lo * (spacing - 1)), align=align)
+    tx = x0 + (bw - (bb[2] - bb[0])) // 2 - bb[0]
+    ty = y0 + (bh - (bb[3] - bb[1])) // 2 - bb[1]
+    kw = dict(font=f, spacing=int(lo * (spacing - 1)), align=align)
+    layer = Image.new("L", img.size, 0)
+    ImageDraw.Draw(layer).multiline_text((tx, ty), text, fill=255, **kw)
+    off = max(1, lo // 18)
+    out = img.copy()
+
+    def put(alpha, rgb, dx=0, dy=0, blur=0, op=1.0):
+        a = layer.transform(layer.size, Image.AFFINE, (1, 0, -dx, 0, 1, -dy)) if (dx or dy) else layer
+        if blur:
+            a = a.filter(ImageFilter.GaussianBlur(blur))
+        a = a.point(lambda v: int(v * op))
+        return Image.composite(Image.new("RGB", img.size, rgb), out, a)
+    if style == "raised":
+        out = put(layer, (10, 10, 12), off, off, off, 0.55)           # drop shadow
+        out = put(layer, (255, 255, 255), -max(1, off // 2), -max(1, off // 2), 0, 0.35)   # top-left highlight
+    elif style == "engraved":
+        out = put(layer, (255, 255, 255), off, off, 0, 0.35)          # light lip below
+        out = put(layer, (0, 0, 0), -max(1, off // 2), -max(1, off // 2), 0, 0.45)
+    elif style == "glow":
+        out = put(layer, color, 0, 0, max(3, lo // 8), 0.9)
+    out = put(layer, tuple(color), 0, 0, 0, 1.0)
+    return out

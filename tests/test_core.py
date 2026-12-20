@@ -162,3 +162,75 @@ def test_export_spec_and_history_lookup(client, render):
     main.JOBS.clear()                                            # simulate a server restart
     j = client.get(f"/api/jobs/{render['id']}").json()
     assert j["status"] == "done" and len(j["options"]) == 2 and j.get("from_history")
+
+
+# ---------- texture paste, text, library ----------
+def test_apply_texture_changes_only_masked_box_and_keeps_shading():
+    img = _model_img(); m = Image.new("L", img.size, 0); ImageDraw.Draw(m).rectangle((90, 220, 210, 330), fill=255)
+    tex = Image.new("RGB", (64, 64), (250, 0, 0))
+    out = pipeline.apply_texture(img, m, tex, "fit", blend=1.0, keep_shading=0)
+    diff = np.abs(np.array(out).astype(int) - np.array(img).astype(int)).sum(-1) > 0
+    ys, xs = np.where(diff)
+    assert xs.min() >= 90 and xs.max() <= 210 and ys.min() >= 220 and ys.max() <= 330
+    assert np.array(out)[270, 150, 0] > 200 and np.array(out)[270, 150, 1] < 40           # texture colour in the middle
+    tiled = pipeline.apply_texture(img, m, Image.effect_noise((40, 40), 80).convert("RGB"), "tile", 1.0)
+    assert tiled.size == img.size
+
+
+def test_add_text_draws_inside_box_only():
+    img = Image.new("RGB", (300, 200), (230, 230, 230)); m = Image.new("L", img.size, 0); ImageDraw.Draw(m).rectangle((60, 60, 240, 130), fill=255)
+    out = pipeline.add_text(img, m, "Moliya\nFamily", "Serif", (20, 20, 20), "raised")
+    diff = np.abs(np.array(out).astype(int) - np.array(img).astype(int)).sum(-1) > 0
+    ys, xs = np.where(diff)
+    assert len(xs) > 200 and xs.min() >= 55 and xs.max() <= 245 and ys.min() >= 55 and ys.max() <= 135
+    with pytest.raises(ValueError):
+        pipeline.add_text(img, Image.new("L", img.size, 0), "x")
+
+
+def test_texture_text_library_endpoints(client, render):
+    src = render["options"][0]["url"]
+    m = Image.new("L", (200, 200), 0); ImageDraw.Draw(m).rectangle((40, 60, 150, 150), fill=255)
+    f = {"mask": ("m.png", _png(m), "image/png")}
+    r = client.post("/api/apply_texture", data={"source": src, "mode": "tile"}, files={**f, "texture": ("t.png", _png(Image.new("RGB", (30, 30), "red")), "image/png")})
+    assert _wait(client, r.json()["job_id"])["status"] == "done"
+    r = client.post("/api/add_text", data={"source": src, "text": "Moliya Family", "style": "engraved"}, files=f)
+    j = _wait(client, r.json()["job_id"]); assert j["status"] == "done" and j["options"][0]["prompt"] == "Moliya Family"
+    assert client.post("/api/add_text", data={"source": src, "text": "  "}, files=f).status_code == 400
+    assert client.post("/api/add_text", data={"source": src, "text": "x", "color": "zzz"}, files=f).status_code == 400
+    # library: save via place_object, list, reuse by id, delete
+    photo = Image.new("RGB", (120, 160), "white"); ImageDraw.Draw(photo).ellipse((20, 30, 100, 140), fill=(150, 90, 40))
+    r = client.post("/api/place_object", data={"source": src, "save_as": "Cane Swing #1"}, files={**f, "photo": ("o.png", _png(photo), "image/png")})
+    assert _wait(client, r.json()["job_id"])["status"] == "done"
+    lib = client.get("/api/library").json(); assert any(x["id"] == "cane-swing-1" for x in lib)
+    r = client.post("/api/place_object", data={"source": src, "library_id": "cane-swing-1"}, files=f)
+    assert _wait(client, r.json()["job_id"])["status"] == "done"
+    assert client.post("/api/place_object", data={"source": src, "library_id": "nope"}, files=f).status_code == 400
+    client.delete("/api/library/cane-swing-1"); assert not any(x["id"] == "cane-swing-1" for x in client.get("/api/library").json())
+
+
+# ---------- reliability and sharing ----------
+def test_jobs_persist_and_running_jobs_are_marked_interrupted(client, render):
+    import json
+    from app import main
+    (main.JOBDIR / "zz_run.json").write_text(json.dumps({"id": "zz_run", "status": "running", "options": [], "settings": {}, "total": 10, "done": 3, "source_id": "", "created": time.time()}))
+    main.JOBS.clear(); main._restore_jobs()
+    assert main.JOBS[render["id"]]["status"] == "done" and len(main.JOBS[render["id"]]["options"]) == 2
+    j = client.get("/api/jobs/zz_run").json()
+    assert j["status"] == "error" and "restart" in j["error"]
+    (main.JOBDIR / "zz_run.json").unlink()
+
+
+def test_password_protects_everything_when_set(client, monkeypatch):
+    import base64
+    from app import main
+    monkeypatch.setattr(main, "APP_PASSWORD", "s3cret")
+    assert client.get("/api/config").status_code == 401
+    assert client.get("/api/config", headers={"Authorization": "Basic " + base64.b64encode(b"me:wrong").decode()}).status_code == 401
+    assert client.get("/api/config", headers={"Authorization": "Basic " + base64.b64encode(b"anyone:s3cret").decode()}).status_code == 200
+
+
+def test_upload_size_limit(client, monkeypatch):
+    from app import main
+    monkeypatch.setattr(main, "MAX_UPLOAD_MB", 0.001)
+    r = client.post("/api/generate", files={"image": ("m.png", _png(_model_img()), "image/png")})
+    assert r.status_code == 413
