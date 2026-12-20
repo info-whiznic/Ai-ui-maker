@@ -76,11 +76,13 @@ def grade_to_reference(img, ref, strength=0.7, sky_img=None, sky_ref=None):
     return Image.fromarray(_rgb(out))
 
 
-def sky_from_reference(img, ref, relight=0.2):
+def sky_from_reference(img, ref, relight=0.2, patch=None):
+    """patch: optional sky piece the user picked from the reference (PIL image); else the cleanest sky window is found."""
     sk = segment.auto_sky(img, 5)[0]
     k = np.array(sk) > 127                                   # grow 2 px so the old pale edge pixels are replaced too
     sk = Image.fromarray(cv2.dilate(k.astype(np.uint8), np.ones((5, 5), np.uint8)) * 255)
-    patch, quality = best_sky_patch(ref)
+    quality = 1.0
+    if patch is None: patch, quality = best_sky_patch(ref)
     return skymod.swap_sky(img, sk, custom=patch, relight=relight), quality
 
 
@@ -299,17 +301,35 @@ def _arch_template(w, h, ratio=0.4, kind="pointed"):
     return T
 
 
-def _detect_kind(M, w0, h0, kind):
+def _opening_contrast(lab, box, kind):
+    """How different the inside of a candidate opening is from the wall just around it (Lab distance).
+    Real openings (glass, recesses) differ clearly; brick strips and pilasters that merely fit the outline do not."""
+    H, W = lab.shape[:2]; x, y, w, h = box
+    m = (round_arch((H, W), x + .1 * w, x + .9 * w, y + .06 * h, y + h) if kind == "round"
+         else pointed_arch((H, W), x + .1 * w, x + .9 * w, y + .06 * h, y + .42 * h, y + h))
+    ring = cv2.dilate(m, np.ones((15, 15), np.uint8)) - cv2.dilate(m, np.ones((5, 5), np.uint8)); inn = cv2.erode(m, np.ones((5, 5), np.uint8))
+    if inn.sum() < 30 or ring.sum() < 30: return 0.0
+    return float(np.linalg.norm(lab[inn > 0].mean(0) - lab[ring > 0].mean(0)))
+
+
+def _detect_kind(M, w0, h0, kind, lab=None):
     cands = []
     aspects = (1.8, 2.3, 2.9, 3.6) if kind == "pointed" else (1.4, 1.8, 2.3, 3.0)
     for w in range(max(8, int(w0 * 0.045)), int(w0 * 0.14) + 1, 3):
         for asp in aspects:
             h = int(w * asp)
-            if h >= h0 * 0.7: continue
+            if h >= h0 * 0.33: continue                      # an opening is a fraction of the facade, never most of it
             T = _arch_template(w, h, kind=kind); sc = 1 - cv2.matchTemplate(M, T, cv2.TM_CCORR) / T.sum()
             ys, xs = np.where(sc < 0.08)
             cands += [(x, y, w, h, float(sc[y, x])) for y, x in zip(ys, xs)]
     cands.sort(key=lambda c: -(c[2] * c[3]))      # larger first: mullion pairs inside an opening are smaller
+    if lab is not None:                       # only openings that really differ from the wall around them may compete
+        good, tried = [], 0
+        for c in cands:
+            tried += 1
+            if _opening_contrast(lab, c[:4], kind) >= 9: good.append(c)
+            if len(good) >= 400 or tried >= 4000: break
+        cands = good
     keep = []; scores = {}
     for x, y, w, h, c in cands:
         ok = True
@@ -322,6 +342,10 @@ def _detect_kind(M, w0, h0, kind):
     for ref in keep:           # real arches: same sill line, similar height AND width, side by side
         grp = [k for k in keep if abs((k[1] + k[3]) - (ref[1] + ref[3])) <= 0.045 * h0
                and 0.6 <= k[3] / ref[3] <= 1.6 and 0.65 <= k[2] / ref[2] <= 1.5]
+        if lab is not None:                  # drop look-alikes that are not a different surface from their surroundings
+            con = {k: _opening_contrast(lab, k, kind) for k in grp}
+            grp = [k for k in grp if con[k] >= 6]
+            if not grp or np.mean([con[k] for k in grp]) < 14: continue
         if area(grp) > area(best): best = grp
     return sorted(best, key=lambda k: k[0]), (float(np.mean([scores[k] for k in best])) if best else 1.0)
 
@@ -337,7 +361,8 @@ def detect_arches(img, min_count=2, max_found=10, kind="auto", return_kind=False
     g = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_RGB2GRAY), (0, 0), 1.0)
     M = (cv2.distanceTransform((cv2.Canny(g, 30, 90) == 0).astype(np.uint8), cv2.DIST_L2, 3) <= 1.5).astype(np.float32)
     kinds = ["pointed", "round"] if kind == "auto" else [kind]
-    res = {k: _detect_kind(M, w0, h0, k) for k in kinds}
+    lab = cv2.cvtColor(small, cv2.COLOR_RGB2LAB).astype(np.float32)
+    res = {k: _detect_kind(M, w0, h0, k, lab) for k in kinds}
     qual = {k: v[1] for k, v in res.items()}; res = {k: v[0] for k, v in res.items() if len(v[0]) >= min_count}
     if not res: return ([], None) if return_kind else []
     k = "pointed" if "pointed" in res else next(iter(res))                     # gothic first: round outlines also fit plain pilasters
@@ -383,3 +408,16 @@ def arches_exact(size, boxes, kind="round"):
         if w < 4 or h < 4: continue
         out.append(round_arch((H, W), x, x + w, y, y + h) if kind == "round" else pointed_arch((H, W), x, x + w, y, y + 0.4 * h, y + h))
     return out
+
+
+# ---------- reflective ground strip ----------
+def add_reflection_ground(img, frac=0.12, wet=0.55):
+    """Extend the picture downward with a darkened, blurred mirror of its lower part (wet road / polished floor)."""
+    img = img.convert("RGB"); a = np.array(img); H, W = a.shape[:2]; n = max(8, int(H * frac))
+    src = a[max(0, H - n):][::-1].astype(np.float32)
+    if src.shape[0] < n: src = np.vstack([src, np.repeat(src[-1:], n - src.shape[0], 0)])
+    src = cv2.GaussianBlur(src, (0, 0), max(1.0, W / 400))
+    fade = np.linspace(1.0, 0.35, n, dtype=np.float32)[:, None, None]
+    road = np.array(a[-max(3, H // 60):].reshape(-1, 3).mean(0), np.float32)
+    strip = (src * wet + road * (1 - wet)) * fade * 0.85 + road * (1 - fade) * 0.15
+    return Image.fromarray(np.vstack([a, np.clip(strip, 0, 255).astype(np.uint8)]))

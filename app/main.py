@@ -7,6 +7,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from . import edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
+from . import presets as presetmod
 from .presets import BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,6 +21,7 @@ HISTORY = OUT / "history.json"
 _hist_lock = threading.Lock()
 JOBDIR = OUT / "jobs"; JOBDIR.mkdir(exist_ok=True)
 LIBDIR = OUT / "library"; LIBDIR.mkdir(exist_ok=True)
+presetmod.load_custom(OUT / "custom_styles.json")
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")                 # set to require a password (HTTP Basic, any username)
 MAX_UPLOAD_MB = float(os.getenv("MAX_UPLOAD_MB", "25"))
 RETENTION_DAYS = float(os.getenv("RETENTION_DAYS", "0"))     # 0 = keep everything
@@ -94,7 +96,8 @@ def config():
             "objects": {k: {"label": v["label"], "styles": list(v["styles"])} for k, v in OBJECTS.items()},
             "combos": {k: {"label": v["label"], "swatch": v["swatch"]} for k, v in COMBOS.items()},
             "textures": list(TEXTURES), "extras": EXTRAS,
-            "presets": {k: v["label"] for k, v in PRESETS.items()}}
+            "presets": {k: v["label"] for k, v in PRESETS.items()}, "style_groups": {"mood": [k for k in PRESETS if not k.startswith(("st_", "my_"))],
+                "architecture": [k for k in PRESETS if k.startswith("st_")], "mine": [k for k in PRESETS if k.startswith("my_")]}}
 
 
 @app.post("/api/generate")
@@ -250,14 +253,14 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
                 combo = COMBOS.get(ck)
                 job["stage"] = f"Rendering {PRESETS[key]['label']}" + (f" · {combo['label']}" if combo else "")
                 custom_txt = build_custom(merge_custom(combo, custom_dict) if combo else custom_dict)
-                full = f"{prompt.strip()}, {custom_txt}, {PRESETS[key]['prompt']}, {BASE}".replace(", , ", ", ").strip(", ")
+                full = f"{prompt.strip()}, {custom_txt}, {PRESETS[key]['prompt']}, {PRESETS[key].get('base', BASE)}".replace(", , ", ", ").strip(", ")
                 cands = []
                 for ci, sd0 in enumerate(seeds):
                     cs, rs = tune_params(ci, tune, control_scale, ref_scale)
                     if tune > 1:
                         job["stage"] = f"Auto-tune {ci + 1}/{n_cand} · {PRESETS[key]['label']}" + (f" · {combo['label']}" if combo else "")
                     maps, imgs, used = pipeline.generate(
-                        src, full, negative, mode_list, 1, [sd0],
+                        src, full, (negative + (", " + PRESETS[key]["negative"] if PRESETS[key].get("negative") else "")), mode_list, 1, [sd0],
                         steps=steps, guidance=guidance, control_scale=cs, engine=engine,
                         reference=ref_img, regions=[dict(r) for r in regions],
                         ref_scale=max(0.0, min(rs, 1.0)), progress=progress)
@@ -353,7 +356,8 @@ def _start_simple_job(settings, total, stage, work):
                     job["options"].append({"preset": "inpaint", "kind": "inpaint", "label": label, "seed": sd,
                                            "url": f"/outputs/{fn}", "prompt": prompt, "structure": None,
                                            "color": None, "color_detail": [], "swatch": [], "materials": {},
-                                           "before": f"/outputs/{settings['source']}" if settings.get("source") else None})
+                                           "before": f"/outputs/{settings['source']}" if settings.get("source") else None,
+                                           "notes": list(job.get("notes", []))})
             job["status"], job["done"], job["stage"] = "done", job["total"], "Finished"
         except InterruptedError:
             job["status"], job["stage"] = "cancelled", "Cancelled"
@@ -587,6 +591,7 @@ async def apply_texture(
     mode: str = Form("fit"), scale: float = Form(1.0), blend: float = Form(1.0), keep_shading: float = Form(0.8),
     upscale: int = Form(0), perspective: int = Form(0), quad: str = Form(""),
     tint: str = Form(""), tint_strength: float = Form(0.8),
+    hue: float = Form(0.0), sat: float = Form(1.0), bright: float = Form(1.0), contrast: float = Form(1.0),
     feather: float = Form(1.5), edge_shadow: float = Form(0.0),
 ):
     name, img = _load_source(source)
@@ -611,6 +616,8 @@ async def apply_texture(
             tc = tint.lstrip("#"); tex = matchmat.recolor(tex, tuple(int(tc[i:i + 2], 16) for i in (0, 2, 4)), max(0.0, min(tint_strength, 1.0)))
         except Exception:
             raise HTTPException(400, "Bad tint colour")
+    if hue or sat != 1.0 or bright != 1.0 or contrast != 1.0:        # colour tweaks on top of the material / photo
+        tex = matchmat.adjust(tex, max(-180.0, min(hue, 180.0)), max(0.0, min(sat, 2.5)), max(0.3, min(bright, 1.8)), max(0.4, min(contrast, 1.8)))
 
     def work(progress, job):
         if perspective:
@@ -1331,69 +1338,123 @@ async def api_deck(urls: str = Form(...), title: str = Form("Facade concepts")):
 
 
 # ---------- match a render to a reference look ----------
+def _match_params(**kw):
+    """Validate the match-reference form values once, for both the job and the live preview."""
+    if kw["arch_kind"] not in ("auto", "pointed", "round", "box_round", "box_pointed", "shape"):
+        raise HTTPException(400, "arch_kind must be auto, pointed, round, box_round, box_pointed or shape")
+    def lst(key, conv, msg, n):
+        try:
+            return [conv(b) for b in json.loads(kw[key] or "[]")][:n]
+        except Exception:
+            raise HTTPException(400, msg)
+    kw["lamp_pts"] = lst("lamps", lambda p: (float(p[0]), float(p[1])), "lamps must be a JSON list of [x, y] fractions", 12)
+    kw["arch_list"] = lst("arch_boxes", lambda b: tuple(float(v) for v in b[:4]), "arch_boxes must be a JSON list of [x, y, w, h] pixel boxes", 20)
+    kw["remove_list"] = lst("remove_boxes", lambda b: tuple(int(v) for v in b), "remove_boxes must be a JSON list of [x0, y0, x1, y1] pixel boxes", 6)
+    try:
+        sb = json.loads(kw.get("sky_box") or "null")
+        kw["sky_rect"] = tuple(max(0.0, min(1.0, float(v))) for v in sb) if sb else None
+    except Exception:
+        raise HTTPException(400, "sky_box must be [x0, y0, x1, y1] as fractions of the reference")
+    return kw
+
+
+def _apply_match(img, ref, P, gls=None, soff=None, scale=1.0):
+    """Run the finishing steps. Returns (image, steps, notes); notes say, in plain words, why a step did nothing.
+    scale resizes pixel boxes when img is a reduced preview."""
+    out = img; steps, notes = [], []
+    sc = lambda b: tuple(v * scale for v in b)
+    if P["swap_sky"]:
+        cover = float((np.array(segment.auto_sky(out, 5)[0]) > 127).mean())
+        if cover < 0.02:
+            notes.append("Sky: no sky was found in this picture (is it cropped, or fully covered?), so it was left alone.")
+        else:
+            patch = None
+            if P["sky_rect"] and P["sky_rect"][2] > P["sky_rect"][0] + 0.01 and P["sky_rect"][3] > P["sky_rect"][1] + 0.01:
+                r = P["sky_rect"]; patch = ref.crop((int(r[0] * ref.width), int(r[1] * ref.height), int(r[2] * ref.width), int(r[3] * ref.height)))
+            out, q = finishmod.sky_from_reference(out, ref, 0.2, patch=patch); steps.append("sky")
+            if patch is None and q < 0.9:
+                notes.append("Sky: the reference has no clean sky area (trees or buildings cover it), so a small piece was stretched. Pick the sky yourself on the reference thumbnail.")
+    if P["foliage"]:
+        out, k = finishmod.add_foliage_from_reference(out, ref)
+        if k == 0.0: notes.append("Trees: there is no free space beside the building (it fills the picture), so no trees were added.")
+        else: steps.append("foliage")
+    if P["grade"] > 0:
+        out = finishmod.grade_to_reference(out, ref, max(0.0, min(P["grade"], 1.0))); steps.append("grade")
+    if P["arches"]:
+        if P["arches"] == 3:
+            ms = finishmod.arches_exact(out.size, [sc(b) for b in P["arch_list"]], "pointed" if P["arch_kind"] == "pointed" else "round")
+            if not ms: notes.append("Arches: none are placed yet. Detect or add some with the Arches tool.")
+        elif P["arches"] == 2 and gls is not None:
+            ms = finishmod.arch_hulls(gls) if P["arch_kind"] == "shape" else finishmod.arches_from_boxes(gls, "pointed" if P["arch_kind"] == "box_pointed" else "round")
+            if not ms: notes.append("Arches: the painted areas were too small or too wide to turn into arches.")
+        else:
+            bx, kd = finishmod.detect_arches(out, kind=P["arch_kind"] if P["arch_kind"] in ("pointed", "round") else "auto", return_kind=True)
+            ms = finishmod.arch_masks(out, bx, kd) if bx else []
+            if not ms: notes.append("Arches: none found automatically (soft shading or textured walls hide the outline). Use 'Detect arches → drag to fix' or draw them.")
+        for m in ms: out = finishmod.dark_glass(out, m)
+        for m in ms: out = finishmod.glow_outline(out, m, strength=0.8)
+        if ms: steps.append(f"{len(ms)} arches (glass + glow)")
+    if P["remove_list"]:
+        for b in P["remove_list"]: out = finishmod.remove_region(out, tuple(int(v) for v in sc(b)))
+        steps.append("removed object")
+    if P["road"] > 0:
+        by = P["base_y"]
+        out = finishmod.wet_road(out, by, max(0.0, min(P["road"], 1.0))); steps.append("wet road")
+    if soff is not None:
+        out = finishmod.add_downlights(out, soff, max(1, min(P["downlights"], 20))); steps.append("downlights")
+    if gls is not None and P["trim"]:
+        out = finishmod.add_trim_glow(out, gls); steps.append("trim glow")
+    if P["lamp_pts"]:
+        out = finishmod.add_wall_lamps(out, P["lamp_pts"]); steps.append("lamps")
+    if P["reflect_pad"] > 0:
+        out = finishmod.add_reflection_ground(out, min(P["reflect_pad"], 0.4)); steps.append("reflective ground added below")
+    if not steps and not notes: notes.append("Nothing was switched on.")
+    return out, steps, notes
+
+
 @app.post("/api/match_reference")
 async def api_match_reference(
     source: str = Form(...), reference: UploadFile = File(...),
     grade: float = Form(0.7), swap_sky: int = Form(1), foliage: int = Form(1), road: float = Form(0.0), base_y: float = Form(0.9),
     downlights: int = Form(0), soffit: UploadFile = File(None), glass: UploadFile = File(None), trim: int = Form(0),
-    lamps: str = Form("[]"), upscale: int = Form(0), arches: int = Form(0), arch_kind: str = Form("auto"), arch_boxes: str = Form("[]"), remove_boxes: str = Form("[]"),
+    lamps: str = Form("[]"), upscale: int = Form(0), arches: int = Form(0), arch_kind: str = Form("auto"), arch_boxes: str = Form("[]"),
+    remove_boxes: str = Form("[]"), sky_box: str = Form("null"), reflect_pad: float = Form(0.0),
 ):
-    """Pull a render toward a reference image: sky, side foliage, colour grade, wet road, plus optional lights on
-    a soffit (downlights), glass openings (warm outline) and wall lamps (list of [x, y] fractions)."""
+    """Pull a render toward a reference image: sky, side foliage, colour grade, arches, wet road and more.
+    The result lists in plain words which steps ran and why any did nothing."""
     name, img = _load_source(source)
     ref = Image.open(io.BytesIO(await reference.read())).convert("RGB")
     soff = await _read_mask(soffit) if soffit is not None and soffit.filename and downlights > 0 else None
     gls = await _read_mask(glass) if glass is not None and glass.filename and (trim or arches == 2) else None
-    if arch_kind not in ("auto", "pointed", "round", "box_round", "box_pointed", "shape"):
-        raise HTTPException(400, "arch_kind must be auto, pointed, round, box_round, box_pointed or shape")
-    try:
-        lamp_pts = [(float(a), float(b)) for a, b in json.loads(lamps or "[]")][:12]
-    except Exception:
-        raise HTTPException(400, "lamps must be a JSON list of [x, y] fractions")
-
-    try:
-        arch_list = [tuple(float(v) for v in b[:4]) for b in json.loads(arch_boxes or "[]")][:20]
-    except Exception:
-        raise HTTPException(400, "arch_boxes must be a JSON list of [x, y, w, h] pixel boxes")
-    try:
-        remove_list = [tuple(int(v) for v in b) for b in json.loads(remove_boxes or "[]")][:6]
-    except Exception:
-        raise HTTPException(400, "remove_boxes must be a JSON list of [x0, y0, x1, y1] pixel boxes")
+    P = _match_params(grade=grade, swap_sky=swap_sky, foliage=foliage, road=road, base_y=base_y, downlights=downlights, trim=trim, lamps=lamps,
+                      arches=arches, arch_kind=arch_kind, arch_boxes=arch_boxes, remove_boxes=remove_boxes, sky_box=sky_box, reflect_pad=reflect_pad)
 
     def work(progress, job):
-        out = img; steps = []
-        if swap_sky:
-            out, q = finishmod.sky_from_reference(out, ref, 0.2); steps.append("sky")
-        if foliage:
-            out, _ = finishmod.add_foliage_from_reference(out, ref); steps.append("foliage")
-        if grade > 0:
-            out = finishmod.grade_to_reference(out, ref, max(0.0, min(grade, 1.0))); steps.append("grade")
-        if arches:
-            if arches == 3:                          # arches the user placed / dragged in the editor
-                ms = finishmod.arches_exact(out.size, arch_list, "pointed" if arch_kind == "pointed" else "round")
-            elif arches == 2 and gls is not None:      # openings come from the user's own painted / click-selected areas
-                ms = finishmod.arch_hulls(gls) if arch_kind == "shape" else finishmod.arches_from_boxes(gls, "pointed" if arch_kind == "box_pointed" else "round")
-            else:
-                bx, kd = finishmod.detect_arches(out, kind=arch_kind if arch_kind in ("pointed", "round") else "auto", return_kind=True)
-                ms = finishmod.arch_masks(out, bx, kd) if bx else []
-            if not ms: steps.append("arches: none found")
-            for m in ms: out = finishmod.dark_glass(out, m)
-            for m in ms: out = finishmod.glow_outline(out, m, strength=0.8)
-            if ms: steps.append(f"{len(ms)} arches (glass + glow)")
-        if remove_list:
-            for b in remove_list: out = finishmod.remove_region(out, b)
-            steps.append("removed object")
-        if road > 0:
-            out = finishmod.wet_road(out, base_y, max(0.0, min(road, 1.0))); steps.append("wet road")
-        if soff is not None:
-            out = finishmod.add_downlights(out, soff, max(1, min(downlights, 20))); steps.append("downlights")
-        if gls is not None and trim:
-            out = finishmod.add_trim_glow(out, gls); steps.append("trim glow")
-        if lamp_pts:
-            out = finishmod.add_wall_lamps(out, lamp_pts); steps.append("lamps")
+        out, steps, notes = _apply_match(img, ref, P, gls, soff)
+        job["notes"] = notes
         progress(job["total"])
         yield _maybe_up(out, upscale), 0, "Matched to reference", "match reference: " + ", ".join(steps)
     return _start_simple_job({"kind": "inpaint", "object": "match", "source": name}, 1, "Matching the reference", work)
+
+
+@app.post("/api/match_preview")
+async def api_match_preview(
+    source: str = Form(...), reference: UploadFile = File(...),
+    grade: float = Form(0.7), swap_sky: int = Form(1), foliage: int = Form(1), road: float = Form(0.0), base_y: float = Form(0.9),
+    arches: int = Form(0), arch_kind: str = Form("auto"), arch_boxes: str = Form("[]"), sky_box: str = Form("null"), reflect_pad: float = Form(0.0),
+    glass: UploadFile = File(None),
+):
+    """Fast, small preview of the same steps (no job, no GPU): used for the live preview while toggling options."""
+    name, img = _load_source(source)
+    ref = Image.open(io.BytesIO(await reference.read())).convert("RGB")
+    k = min(1.0, 640.0 / max(img.size)); small = img.resize((max(1, int(img.width * k)), max(1, int(img.height * k)))) if k < 1 else img
+    rk = min(1.0, 800.0 / max(ref.size)); ref = ref.resize((max(1, int(ref.width * rk)), max(1, int(ref.height * rk)))) if rk < 1 else ref
+    gls = (await _read_mask(glass)).resize(small.size) if glass is not None and glass.filename and arches == 2 else None
+    P = _match_params(grade=grade, swap_sky=swap_sky, foliage=foliage, road=road, base_y=base_y, downlights=0, trim=0, lamps="[]",
+                      arches=arches, arch_kind=arch_kind, arch_boxes=arch_boxes, remove_boxes="[]", sky_box=sky_box, reflect_pad=reflect_pad)
+    out, steps, notes = _apply_match(small, ref, P, gls, None, scale=k)
+    fn = f"prev_{uuid.uuid4().hex[:8]}.jpg"; out.save(OUT / fn, quality=82)
+    return {"url": f"/outputs/{fn}", "steps": steps, "notes": notes}
 
 
 @app.post("/api/detect_arches")
@@ -1404,3 +1465,20 @@ async def api_detect_arches(source: str = Form(...), arch_kind: str = Form("auto
         raise HTTPException(400, "arch_kind must be auto, pointed, round, box_round, box_pointed or shape")
     boxes, kind = finishmod.detect_arches(img, kind=arch_kind, return_kind=True)
     return {"count": len(boxes), "boxes": boxes, "kind": kind, "size": list(img.size)}
+
+
+@app.post("/api/styles")
+def api_add_style(label: str = Form(...), prompt: str = Form(...), negative: str = Form(""), replace_base: int = Form(1)):
+    """Save your own style (name + description) so it shows up next to the built-in ones."""
+    try:
+        key = presetmod.add_custom(label, prompt, negative, bool(replace_base))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"key": key, "label": PRESETS[key]["label"]}
+
+
+@app.delete("/api/styles/{key}")
+def api_delete_style(key: str):
+    if not presetmod.delete_custom(key):
+        raise HTTPException(404, "Only your own styles can be deleted")
+    return {"ok": True}

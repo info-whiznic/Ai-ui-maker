@@ -25,6 +25,18 @@ MATERIALS = {
     "tile_white":     ("White tiles", "Tile", "tile", "#f1f1ef", "#c9c9c6"),
     "tile_dark":      ("Charcoal tiles", "Tile", "tile", "#3b3d42", "#222428"),
     "jaali":          ("Jaali screen (diamond)", "Pattern", "jaali", "#7b7d82", "#2a2c30"),
+    "corten":         ("Corten weathering steel", "Metal", "corten", "#9a4a22", "#5a2a14"),
+    "zinc_grey":      ("Standing-seam zinc", "Metal", "seam", "#8d9399", "#5e646a"),
+    "louvre_black":   ("Black metal louvres", "Metal", "louvre", "#2b2d30", "#0e0f10"),
+    "terrazzo":       ("Terrazzo", "Stone", "terrazzo", "#e3dccf", "#8f8479"),
+    "slate":          ("Dark slate", "Stone", "slate", "#4a4e54", "#2c2f33"),
+    "laterite":       ("Laterite stone", "Stone", "laterite", "#b5603a", "#7e3c22"),
+    "fluted_oak":     ("Fluted oak panel", "Wood", "fluted", "#b98b5a", "#7e5a34"),
+    "herringbone":    ("Staggered timber planks", "Wood", "herring", "#a97c4e", "#6d4a29"),
+    "panel_white":    ("White fibre-cement panels", "Panel", "panel", "#eeeeec", "#c4c4c0"),
+    "panel_charcoal": ("Charcoal fibre-cement panels", "Panel", "panel", "#45484d", "#2a2c30"),
+    "zellige":        ("Zellige glazed tile", "Tile", "zellige", "#2f6f73", "#1e4a4d"),
+    "hex_tile":       ("Hexagon tile", "Tile", "hex", "#d8d2c4", "#a79f90"),
 }
 
 
@@ -103,6 +115,64 @@ def make_material(mid, size=512, seed=7):
             for j in range(n):
                 img[i * ts + 3:(i + 1) * ts - 3, j * ts + 3:(j + 1) * ts - 3] = a * (0.97 + 0.06 * rng.random())
         img *= (0.97 + 0.06 * fine)[..., None]
+    elif kind == "corten":
+        rust = _noise(rng, S, 60, 4); streak = cv2.GaussianBlur(rng.random((S, S)).astype(np.float32), (0, 0), sigmaX=1.2, sigmaY=40)
+        img = _mix(a, b, np.clip(rust * 0.7 + streak * 1.6 - 0.2, 0, 1)); img *= (0.9 + 0.2 * fine)[..., None]
+    elif kind == "seam":
+        img = _mix(a, b, _noise(rng, S, 200, 2) * 0.35); n = 8; w = S // n
+        for i in range(n): img[:, i * w:i * w + 2] *= 0.55; img[:, i * w + 2:i * w + 5] *= 1.12
+    elif kind == "louvre":
+        img = np.zeros((S, S, 3), np.float32); n = 24; h = S // n
+        for i in range(n):
+            img[i * h:(i + 1) * h] = a * (1.15 - 0.3 * np.linspace(0, 1, h)[:, None, None]); img[i * h + h - 3:(i + 1) * h] = b
+    elif kind == "terrazzo":
+        img = np.zeros((S, S, 3), np.float32); img[:] = a * (0.97 + 0.05 * fine)[..., None]
+        cols = [b, _rgb("#c1704f"), _rgb("#5a6b73"), _rgb("#d9b25a")]
+        for _ in range(420):
+            cx, cy = rng.integers(0, S, 2); r = int(rng.integers(3, 11)); poly = np.array([(cx + r * np.cos(t) * rng.uniform(.6, 1.2), cy + r * np.sin(t) * rng.uniform(.6, 1.2)) for t in np.linspace(0, 6.28, 7)[:-1]], np.int32)
+            cv2.fillPoly(img, [poly], tuple(float(v) for v in cols[int(rng.integers(0, 4))] * rng.uniform(.85, 1.1)))
+    elif kind == "slate":
+        lay = np.sin(np.arange(S)[:, None] * 0.35 + _noise(rng, S, 30, 2) * 4) * 0.5 + 0.5
+        img = _mix(a, b, lay * 0.5 + fine * 0.4)
+        for y in range(0, S, S // 8): img[y:y + 2] *= 0.7
+    elif kind == "laterite":
+        pits = (_noise(rng, S, 10, 2) > 0.62).astype(np.float32); img = _mix(a, b, _noise(rng, S, 40, 4) * 0.8 + fine * 0.2)
+        img *= (1 - 0.45 * cv2.GaussianBlur(pits, (0, 0), 2.0))[..., None]
+        for y in range(0, S, S // 6): img[y:y + 2] *= 0.6
+        for x in range(0, S, S // 4): img[:, x:x + 2] *= 0.75
+    elif kind == "fluted":
+        n = 28; w = S / n; x = np.arange(S)[None, :]; ph = (x % w) / w
+        shade = 0.72 + 0.4 * np.sin(ph * np.pi); grain = np.sin(np.arange(S)[:, None] * 0.04 + _noise(rng, S, 25, 2) * 7) * 0.5 + 0.5
+        img = _mix(a, b, grain * 0.5) * np.repeat(shade[..., None], 3, -1)
+    elif kind == "herring":
+        img = np.zeros((S, S, 3), np.float32); pw, pl = S // 16, S // 4
+        for r in range(-1, 20):
+            for c in range(-1, 20):
+                x0, y0 = c * pw * 2 + (pw if r % 2 else 0), r * pw
+                tone = 0.8 + 0.4 * rng.random(); poly = np.array([(x0, y0), (x0 + pl, y0 + pl) if False else (x0 + pw * 2, y0), (x0 + pw * 2, y0 + pw), (x0, y0 + pw)], np.int32)
+                cv2.fillPoly(img, [poly], tuple(float(v) for v in _mix(a, b, np.full((1, 1), 0.4 * rng.random(), np.float32))[0, 0] * tone)); cv2.polylines(img, [poly], True, (30, 22, 14), 1)
+    elif kind == "panel":
+        img = _mix(a, a * 0.97, _noise(rng, S, 120, 2)) * (0.98 + 0.04 * fine)[..., None]; n = 3; w = S // n
+        for i in range(n + 1):
+            img[max(0, i * w - 2):i * w + 2] = b; img[:, max(0, i * w - 2):i * w + 2] = b
+        for i in range(n):
+            for j in range(n):
+                for y in (i * w + 12, (i + 1) * w - 12):
+                    for x in (j * w + 12, (j + 1) * w - 12): cv2.circle(img, (int(x), int(y)), 3, tuple(float(v) for v in b * 0.7), -1)
+    elif kind == "zellige":
+        n = 8; ts = S // n; img = np.zeros((S, S, 3), np.float32); img[:] = b * 0.7
+        for i in range(n):
+            for j in range(n):
+                var = _mix(a, a * 1.35, np.full((1, 1), rng.random(), np.float32))[0, 0] * rng.uniform(.88, 1.1)
+                cv2.rectangle(img, (j * ts + 2, i * ts + 2), ((j + 1) * ts - 2, (i + 1) * ts - 2), tuple(float(v) for v in var), -1)
+        img *= (0.9 + 0.2 * _noise(rng, S, 14, 2))[..., None]
+    elif kind == "hex":
+        img = np.zeros((S, S, 3), np.float32); img[:] = b; r = S / 8; dx, dy = r * 1.732, r * 1.5
+        for row in range(-1, 12):
+            for col in range(-1, 10):
+                cx = col * dx + (dx / 2 if row % 2 else 0); cy = row * dy
+                poly = np.array([(cx + (r - 3) * np.cos(np.pi / 6 + k * np.pi / 3), cy + (r - 3) * np.sin(np.pi / 6 + k * np.pi / 3)) for k in range(6)], np.int32)
+                cv2.fillPoly(img, [poly], tuple(float(v) for v in a * rng.uniform(.94, 1.05)))
     else:                                                   # jaali: perforated diamond screen
         img = np.zeros((S, S, 3), np.float32); img[:] = a
         n = 8; cell = S / n; yy, xx = np.mgrid[0:S, 0:S]
