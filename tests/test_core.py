@@ -654,10 +654,12 @@ def test_finish_arch_glass_glow_and_remove():
     assert finish.remove_region(out, (10, 10, 30, 30)).size == img.size
 
 
-def test_lock_structure_raises_structure_score():
-    from app import finish, scoring
-    src = Image.new("RGB", (200, 200), (230, 230, 230)); 
-    for x in range(100, 104): 
+def test_lock_structure_redraws_missing_edges():
+    from app import finish
+    src = Image.new("RGB", (200, 200), (230, 230, 230))
+    for x in range(100, 104):
         for y in range(200): src.putpixel((x, y), (20, 20, 20))
     flat = Image.new("RGB", (200, 200), (230, 230, 230))
-    assert scoring.structure_score(src, finish.lock_structure(flat, src, 0.9)) > scoring.structure_score(src, flat)
+    out = finish.lock_structure(flat, src, 0.9)
+    assert min(out.getpixel((x, 100))[0] for x in range(96, 108)) < 120
+    assert out.getpixel((10, 10)) == (230, 230, 230)
