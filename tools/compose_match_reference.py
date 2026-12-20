@@ -1,0 +1,38 @@
+import sys, os; sys.path.insert(0,'/home/user/Ai-ui-maker'); os.chdir('/home/user/Ai-ui-maker')
+import numpy as np
+from PIL import Image, ImageDraw
+from app import segment, finish, pipeline, scoring, glass
+SP='/tmp/claude-0/s/011110032478/scratchpad/'
+U='/root/.claude/uploads/1d2cdbb7-209e-503b-98cf-3b4d71cbc965/'
+ref=Image.open(U+'fcdc7cb8-image.jpg').convert('RGB')
+inp_full=Image.open(U+'dfb533a4-image.jpg').convert('RGB'); crop=pipeline.auto_crop_box(inp_full); inp=inp_full.crop(crop); IW,IH=inp.size
+rend=Image.open(sys.argv[1]).convert('RGB'); RW,RH=rend.size; k=RW/IW
+def tomask(m): return m.resize((RW,RH))
+# --- selections made on the SketchUp input, carried over to the render (same framing)
+gl=None
+for x,y in [(204,650),(309,640),(431,600),(536,650)]:
+    m,f=segment.select_surface(inp,x/IW,y/IH,16,5,True,key=f'g{x}'); gl=m if gl is None else Image.fromarray(np.maximum(np.array(gl),np.array(m)))
+import cv2
+_g=(np.array(tomask(gl))>127).astype(np.uint8); _g=cv2.morphologyEx(_g,cv2.MORPH_CLOSE,np.ones((15,15),np.uint8))
+_h=np.zeros_like(_g); cs,_=cv2.findContours(_g,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+for c in cs:
+    if cv2.contourArea(c)>400: cv2.fillPoly(_h,[cv2.convexHull(c)],1)
+glass_m=Image.fromarray(_h*255)
+def rect(x0,y0,x1,y1):
+    m=Image.new('L',inp.size,0); ImageDraw.Draw(m).rectangle((x0,y0,x1,y1),fill=255); return tomask(m)
+gate_m=rect(395,862,672,1030); plate_m=rect(185,880,285,1000)
+sk_in=segment.auto_sky(inp,5)[0]; ib=finish.building_box(inp,sk_in); ib=(int(ib[0]*k),int(ib[1]*k),int(ib[2]*k),int(ib[3]*k)); print('input building box (render px)',ib)
+out=rend
+# 1) exact jaali gate + name plate (real text)
+tex=ref.crop((565,1092,880,1310)); out=pipeline.apply_texture(out,gate_m,tex,'fit',1.0,1.0,0.35)
+out=pipeline.add_text(out,plate_m,"Moliya\nFamily","Serif",(46,46,50),"raised","center")
+# 2) sky, side trees, colour grade
+out,_=finish.sky_from_reference(out,ref,0.25)
+out,sc=finish.add_foliage_from_reference(out,ref,ref_box=(245,1000,150,1360),img_box=ib); print('foliage scale',round(sc,2))
+out=finish.grade_to_reference(out,ref,0.75)
+# 3) glass, light outline on arches, wall lamps, wet road
+out=glass.glass_effect(out,glass_m,'day',0.5,0.3,0.3,env='scene',horizon=0.6,room=True)
+out=finish.add_trim_glow(out,glass_m,strength=0.55)
+out=finish.wet_road(out,0.935,0.5)
+out.save(sys.argv[2])
+st=scoring.structure_score(inp.resize((RW,RH)),out); col,_=scoring.color_score(out,ref,[]); print('structure',st,'colour',col)

@@ -1,0 +1,189 @@
+"""Match a render to a reference image: colour grade, sky, side foliage, wet road, lights. All non-AI, all optional."""
+import cv2
+import numpy as np
+from PIL import Image, ImageFilter
+
+from . import segment, sky as skymod
+
+
+# ---------- helpers ----------
+def _lab(a):
+    return cv2.cvtColor(a, cv2.COLOR_RGB2LAB).astype(np.float32)
+
+
+def _rgb(l):
+    return cv2.cvtColor(np.clip(l, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB)
+
+
+def building_box(img, sky_mask=None):
+    """(x0, x1, y_top, y_bottom) of the non-sky columns in the upper 60%: where the building stands."""
+    a = np.array(img.convert("RGB")); h, w = a.shape[:2]
+    if sky_mask is None:
+        sky_mask = segment.auto_sky(img, 5)[0]
+    non = (np.array(sky_mask.resize((w, h))) < 128)
+    up = non[: int(h * 0.6)]
+    cols = np.where(up.mean(0) > 0.5)[0]
+    rows = np.where(non[:, w // 2 - w // 10: w // 2 + w // 10].mean(1) > 0.5)[0]
+    x0, x1 = (int(cols.min()), int(cols.max())) if len(cols) else (int(w * .2), int(w * .8))
+    return x0, x1, int(rows.min()) if len(rows) else int(h * .1), int(rows.max()) if len(rows) else int(h * .9)
+
+
+def best_sky_patch(ref, sky_mask=None, frac=(0.45, 0.2)):
+    """Largest sky-only window of the reference (so it can be stretched to cover a new sky)."""
+    sm = sky_mask or segment.auto_sky(ref, 5)[0]
+    m = np.array(sm.resize((120, 150))) > 128; best, pos = -1, (0, 0)
+    ww, hh = int(120 * frac[0]), int(150 * frac[1])
+    for y in range(0, 150 - hh, 3):
+        for x in range(0, 120 - ww, 3):
+            s = m[y:y + hh, x:x + ww].mean()
+            if s > best:
+                best, pos = s, (x, y)
+    x, y = pos; W, H = ref.size
+    return ref.crop((int(x / 120 * W), int(y / 150 * H), int((x + ww) / 120 * W), int((y + hh) / 150 * H))), float(best)
+
+
+# ---------- colour grade ----------
+def grade_to_reference(img, ref, strength=0.7, sky_img=None, sky_ref=None):
+    """Move the render's colour statistics (Lab mean/spread) toward the reference's, building and sky separately."""
+    img = img.convert("RGB"); ref = ref.convert("RGB")
+    s1 = sky_img or segment.auto_sky(img, 5)[0]; s2 = sky_ref or segment.auto_sky(ref, 5)[0]
+    a, b = np.array(img), np.array(ref)
+    la, lb = _lab(a), _lab(b)
+    ma = np.array(s1.resize(img.size)) > 128; mb = np.array(s2.resize(ref.size)) > 128
+    # the building in the reference: central columns, below the sky, above the road
+    h, w = b.shape[:2]; mb_b = (~mb); mb_b[: int(h * 0.12)] = False; mb_b[int(h * 0.9):] = False; mb_b[:, : int(w * 0.2)] = False; mb_b[:, int(w * 0.84):] = False
+    ha, wa = a.shape[:2]; ma_b = (~ma); ma_b[int(ha * 0.9):] = False
+    out = la.copy()
+    for src_m, ref_m, sel in ((ma_b, mb_b, ~ma), (ma, mb, ma)):
+        if src_m.sum() < 50 or ref_m.sum() < 50:
+            continue
+        mu_a, sd_a = la[src_m].mean(0), la[src_m].std(0) + 1e-3
+        mu_b, sd_b = lb[ref_m].mean(0), lb[ref_m].std(0) + 1e-3
+        gain = np.clip(sd_b / sd_a, 0.6, 1.6)
+        tgt = (la - mu_a) * gain + mu_b
+        w_ = (sel.astype(np.float32) * float(strength))[..., None]
+        out = out * (1 - w_) + tgt * w_ if True else out
+    return Image.fromarray(_rgb(out))
+
+
+def sky_from_reference(img, ref, relight=0.2):
+    sk = segment.auto_sky(img, 5)[0]
+    patch, quality = best_sky_patch(ref)
+    return skymod.swap_sky(img, sk, custom=patch, relight=relight), quality
+
+
+# ---------- foliage from the reference, aligned by building size ----------
+def _foliage_alpha(a):
+    hsv = cv2.cvtColor(a, cv2.COLOR_RGB2HSV).astype(np.float32)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    green = (h > 22) & (h < 85) & (s > 55) & (v > 25)                 # greens and yellow-greens, not the blue sky (hue ~105)
+    dark = (v < 70) & (h > 15) & (h < 90) & (s > 30)
+    m = (green | dark).astype(np.uint8) * 255
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    return cv2.GaussianBlur(m, (0, 0), 1.0)
+
+
+def add_foliage_from_reference(img, ref, side_frac=0.24, strength=1.0, ref_sky=None, img_sky=None, ref_box=None, img_box=None):
+    """Copy the reference's side trees (left and right strips) over the render, scaled so the buildings line up."""
+    img = img.convert("RGB"); ref = ref.convert("RGB")
+    rb = ref_box or building_box(ref, ref_sky); ib = img_box or building_box(img, img_sky)   # give boxes when trees/neighbours confuse detection
+    rw, ih = rb[1] - rb[0], ib[1] - ib[0]
+    s = (ih / max(rw, 1))
+    W, H = img.size; RW, RH = ref.size
+    ra = np.array(ref)
+    alpha = _foliage_alpha(ra)
+    sm = np.array((ref_sky or segment.auto_sky(ref, 5)[0]).resize(ref.size)) > 128
+    alpha = np.where(sm, 0, alpha).astype(np.uint8)                       # never copy sky
+    # building columns of the reference are kept out: only strips left and right of the facade
+    keep = np.zeros_like(alpha); keep[:, : max(rb[0] - int(RW * 0.01), 0)] = 255; keep[:, min(rb[1] + int(RW * 0.01), RW):] = 255
+    alpha = cv2.bitwise_and(alpha, keep)
+    layer = Image.fromarray(np.dstack([ra, alpha]), "RGBA")
+    # scale about the facade, then shift so the facade centres coincide
+    nw, nh = int(RW * s), int(RH * s)
+    layer = layer.resize((nw, nh), Image.LANCZOS)
+    cx_ref, cx_img = (rb[0] + rb[1]) / 2 * s, (ib[0] + ib[1]) / 2
+    ox = int(cx_img - cx_ref)
+    oy = int(ib[2] - rb[2] * s)                                           # roofs line up
+    canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0)); canvas.paste(layer, (ox, oy), layer)
+    ca = np.array(canvas).astype(np.float32); a = np.array(img).astype(np.float32)
+    al = ca[..., 3:4] / 255.0 * float(strength)
+    out = a * (1 - al) + ca[..., :3] * al
+    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8)), s
+
+
+# ---------- wet road ----------
+def wet_road(img, base_y, strength=0.45, tint=(120, 130, 160)):
+    """Mirror the building base into the road below base_y (fraction 0..1), blurred and fading, like wet asphalt."""
+    img = img.convert("RGB"); W, H = img.size; y0 = int(np.clip(base_y, 0.5, 0.97) * H)
+    a = np.array(img).astype(np.float32)
+    n = H - y0
+    if n < 8:
+        return img
+    src = a[max(0, y0 - n):y0][::-1]
+    if src.shape[0] < n:
+        src = np.pad(src, ((0, n - src.shape[0]), (0, 0), (0, 0)), mode="edge")
+    refl = cv2.GaussianBlur(src, (0, 0), max(2, W / 120))
+    fade = np.linspace(1.0, 0.0, n, dtype=np.float32)[:, None, None] ** 1.4
+    road = a[y0:]
+    mix = road * (1 - fade * strength) + (refl * 0.75 + np.array(tint, np.float32) * 0.25) * fade * strength
+    out = a.copy(); out[y0:] = mix
+    # a few long horizontal streaks of light on the wet surface
+    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
+
+
+# ---------- lights ----------
+def _glow(shape, pts, radius, color, strength):
+    H, W = shape; g = np.zeros((H, W, 3), np.float32); col = np.array(color, np.float32) / 255
+    for x, y in pts:
+        layer = np.zeros((H, W), np.float32); cv2.circle(layer, (int(x), int(y)), max(1, int(radius * 0.25)), 1.0, -1)
+        g += cv2.GaussianBlur(layer, (0, 0), radius)[..., None] * col * strength * radius * 2.5
+    return g
+
+
+def add_downlights(img, area_mask, count=6, color=(255, 214, 150), radius=None, strength=1.0):
+    """Recessed downlights spaced evenly along the middle of a selected soffit/ceiling area."""
+    img = img.convert("RGB"); W, H = img.size
+    m = np.array(area_mask.resize((W, H))) > 127
+    ys, xs = np.where(m)
+    if len(xs) < 20:
+        return img
+    x0, x1 = xs.min(), xs.max(); radius = radius or max(5, W / 90)
+    pts = []
+    for i in range(count):
+        x = int(x0 + (x1 - x0) * (i + 0.5) / count)
+        col = np.where(m[:, x])[0]
+        if len(col):
+            pts.append((x, int(np.median(col))))
+    a = np.array(img).astype(np.float32)
+    a += _glow((H, W), pts, radius, color, strength)
+    for x, y in pts:                                                        # the bright lamp disc itself
+        cv2.circle(a, (x, y), max(1, int(radius * 0.28)), (255, 250, 235), -1)
+    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+
+
+def add_trim_glow(img, glass_mask, color=(255, 226, 170), width=None, strength=0.9):
+    """Soft warm LED outline hugging the edge of the selected openings (arched windows)."""
+    img = img.convert("RGB"); W, H = img.size
+    m = (np.array(glass_mask.resize((W, H))) > 127).astype(np.uint8)
+    w = int(width or max(2, W / 260))
+    edge = cv2.dilate(m, np.ones((2 * w + 1, 2 * w + 1), np.uint8)) - cv2.erode(m, np.ones((3, 3), np.uint8))
+    glow = cv2.GaussianBlur(edge.astype(np.float32), (0, 0), w * 3) * 1.6 + cv2.GaussianBlur(edge.astype(np.float32), (0, 0), 1.0)
+    a = np.array(img).astype(np.float32)
+    a += np.clip(glow, 0, 1)[..., None] * np.array(color, np.float32) * strength
+    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+
+
+def add_wall_lamps(img, points, color=(255, 210, 140), size=None, strength=1.0):
+    """Small black wall lamps at (x, y) fractions with an up/down light cone on the wall."""
+    img = img.convert("RGB"); W, H = img.size; size = size or max(6, W / 55)
+    a = np.array(img).astype(np.float32)
+    for fx, fy in points:
+        x, y = int(fx * W), int(fy * H)
+        cone = np.zeros((H, W), np.float32)
+        for sgn in (-1, 1):
+            tri = np.array([[x, y], [x - size * 1.6, y + sgn * size * 3.4], [x + size * 1.6, y + sgn * size * 3.4]], np.int32); cv2.fillPoly(cone, [tri], 1.0)
+        cone = cv2.GaussianBlur(cone, (0, 0), size * 0.9)
+        a += cone[..., None] * np.array(color, np.float32) / 255 * 120 * strength
+        cv2.rectangle(a, (int(x - size / 2), int(y - size * 0.9)), (int(x + size / 2), int(y + size * 0.9)), (25, 25, 28), -1)
+    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))

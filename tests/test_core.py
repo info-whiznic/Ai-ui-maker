@@ -624,3 +624,21 @@ def test_multi_page_deck_pdf(client, render):
     assert r.status_code == 200 and r.content[:4] == b"%PDF" and r.content.count(b"/Type /Page") >= len(render["options"]) + 2
     assert client.post("/api/deck", data={"urls": "[]"}).status_code == 400
     assert client.post("/api/deck", data={"urls": '["/outputs/nothing.png"]'}).status_code == 404
+
+
+def test_fit_prompt_keeps_whole_phrases_within_budget():
+    class Tok:                                           # one token per word, like a toy tokenizer
+        def __call__(self, text, add_special_tokens=False):
+            class R: pass
+            r = R(); r.input_ids = text.split(); return r
+    p, dropped = pipeline.fit_prompt("warm beige walls, black steel frames, " + ", ".join(f"extra phrase number {i}" for i in range(30)), Tok(), limit=20)
+    assert p.startswith("warm beige walls, black steel frames") and len(p.split()) <= 24 and dropped and dropped[-1].startswith("extra phrase number 29")
+    p2, d2 = pipeline.fit_prompt("a, b, c", Tok(), limit=75); assert p2 == "a, b, c" and d2 == []
+
+
+def test_finish_grade_and_foliage_run():
+    from app import finish
+    a = Image.new("RGB", (120, 160), (200, 190, 180)); r = Image.new("RGB", (150, 200), (90, 120, 160))
+    out = finish.grade_to_reference(a, r, 1.0)
+    assert out.size == a.size and out.getpixel((60, 80)) != (200, 190, 180)
+    assert finish.wet_road(a, 0.8, 0.5).size == a.size

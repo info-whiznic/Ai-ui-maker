@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 import numpy as np
 from PIL import Image, ImageFilter
 
-from . import edges as edgemod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
+from . import edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
 from .presets import BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -221,6 +221,8 @@ def emit(job, c, key, ck, combo, full, sid, upscale, custom_dict, tried):
            "swatch": combo["swatch"] if combo else [], "materials": merge_custom(combo, custom_dict) if combo else custom_dict,
            "seed": c["seed"], "url": f"/outputs/{name}", "prompt": full, "structure": c["struct"],
            "color": c["col"], "color_detail": c["col_detail"]}
+    if c.get("dropped"):
+        opt["prompt_dropped"] = c["dropped"]                  # phrases that did not fit the model's 77-token limit
     if tried > 1:
         opt["tuned"] = {"tried": tried, "control_scale": round(c["cs"], 2), "ref_scale": round(c["rs"], 2), "score": round(c["score"], 1)}
     job["options"].append(opt)
@@ -265,7 +267,7 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
                     col, col_detail = scoring.color_score(im, ref_img, regions)
                     struct = scoring.structure_score(src, im)      # scored before upscaling (same grid as the control map)
                     cands.append({"im": im, "seed": sd, "col": col, "col_detail": col_detail, "struct": struct, "cs": cs, "rs": rs,
-                                  "score": overall(struct, col)})
+                                  "score": overall(struct, col), "dropped": list(pipeline.LAST_PROMPT.get("dropped", [])) if not pipeline.MOCK else []})
                     if tune == 1:                                 # options appear in the UI as soon as each finishes
                         emit(job, cands.pop(), key, ck, combo, full, sid, upscale, custom_dict, 1)
                 if tune > 1:
@@ -1325,3 +1327,43 @@ async def api_deck(urls: str = Form(...), title: str = Form("Facade concepts")):
     pages = _deck_pages(found, title)
     buf = io.BytesIO(); pages[0].save(buf, "PDF", resolution=150, save_all=True, append_images=pages[1:])
     return Response(buf.getvalue(), media_type="application/pdf", headers={"Content-Disposition": 'attachment; filename="concept_deck.pdf"'})
+
+
+# ---------- match a render to a reference look ----------
+@app.post("/api/match_reference")
+async def api_match_reference(
+    source: str = Form(...), reference: UploadFile = File(...),
+    grade: float = Form(0.7), swap_sky: int = Form(1), foliage: int = Form(1), road: float = Form(0.0), base_y: float = Form(0.9),
+    downlights: int = Form(0), soffit: UploadFile = File(None), glass: UploadFile = File(None), trim: int = Form(0),
+    lamps: str = Form("[]"), upscale: int = Form(0),
+):
+    """Pull a render toward a reference image: sky, side foliage, colour grade, wet road, plus optional lights on
+    a soffit (downlights), glass openings (warm outline) and wall lamps (list of [x, y] fractions)."""
+    name, img = _load_source(source)
+    ref = Image.open(io.BytesIO(await reference.read())).convert("RGB")
+    soff = await _read_mask(soffit) if soffit is not None and soffit.filename and downlights > 0 else None
+    gls = await _read_mask(glass) if glass is not None and glass.filename and trim else None
+    try:
+        lamp_pts = [(float(a), float(b)) for a, b in json.loads(lamps or "[]")][:12]
+    except Exception:
+        raise HTTPException(400, "lamps must be a JSON list of [x, y] fractions")
+
+    def work(progress, job):
+        out = img; steps = []
+        if swap_sky:
+            out, q = finishmod.sky_from_reference(out, ref, 0.2); steps.append("sky")
+        if foliage:
+            out, _ = finishmod.add_foliage_from_reference(out, ref); steps.append("foliage")
+        if grade > 0:
+            out = finishmod.grade_to_reference(out, ref, max(0.0, min(grade, 1.0))); steps.append("grade")
+        if road > 0:
+            out = finishmod.wet_road(out, base_y, max(0.0, min(road, 1.0))); steps.append("wet road")
+        if soff is not None:
+            out = finishmod.add_downlights(out, soff, max(1, min(downlights, 20))); steps.append("downlights")
+        if gls is not None:
+            out = finishmod.add_trim_glow(out, gls); steps.append("trim glow")
+        if lamp_pts:
+            out = finishmod.add_wall_lamps(out, lamp_pts); steps.append("lamps")
+        progress(job["total"])
+        yield _maybe_up(out, upscale), 0, "Matched to reference", "match reference: " + ", ".join(steps)
+    return _start_simple_job({"kind": "inpaint", "object": "match", "source": name}, 1, "Matching the reference", work)

@@ -140,3 +140,6 @@ docker compose up --build            # NVIDIA GPU + nvidia-container-toolkit; ht
 | `HF_TOKEN`, `HF_HOME` | Hugging Face token / model cache folder |
 
 The Docker files are written but have **not been built or run** (no Docker daemon was available while developing). The same image should work on any GPU host (RunPod, Vast.ai, a cloud VM). CI (`.github/workflows/tests.yml`) runs the tests on every push and PR. Jobs are saved to `outputs/jobs/`; after a restart finished jobs are still available and interrupted ones are marked as such.
+
+## Matching a reference render (finishing pass)
+`app/finish.py` + `/api/match_reference` + `tools/compose_match_reference.py`: after the AI render, paste the real jaali gate, add the real name-plate text, take sky and side trees from the reference, grade colours to it, add glass reflections, arch LED glow and wet road. On the Moliya test (CPU SD1.5): colour match 63 → 87 %, structure 63 → 58 % (trees cover part of the edges). See `examples/match_reference_input_ai_final_reference.jpg` (input | AI | finished | reference). Remaining gaps: glass panes, hallucinated car, balcony swing, exact arch shapes — need a GPU/SDXL run.
