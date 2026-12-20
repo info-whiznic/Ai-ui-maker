@@ -49,6 +49,7 @@ async def generate(
     ref_1: UploadFile = File(None), mask_1: UploadFile = File(None), scale_1: float = Form(0.7),
     ref_2: UploadFile = File(None), mask_2: UploadFile = File(None), scale_2: float = Form(0.7),
     ref_3: UploadFile = File(None), mask_3: UploadFile = File(None), scale_3: float = Form(0.7),
+    autocrop: int = Form(1),            # 1 = crop to a portrait around the building (like the reference render)
     custom: str = Form("{}"),           # JSON: colours / textures / extras per building part
     engine: str = Form("sd15"),         # sd15 | sdxl
     steps: int = Form(0),               # 0 = engine default
@@ -78,6 +79,12 @@ async def generate(
             regions.append({"ref": Image.open(io.BytesIO(await r.read())).convert("RGB"),
                             "mask": mi, "scale": max(0.0, min(sc, 1.0))})
     src = Image.open(OUT / f"{sid}_input.png")
+    if autocrop:
+        box = pipeline.auto_crop_box(src)
+        for r in regions:
+            if r["mask"].size == src.size:
+                r["mask"] = r["mask"].crop(box)
+        src = src.crop(box)
     mode_list = [m for m in modes.split(",") if m in ("canny", "depth")] or ["canny"]
     keys = [p for p in presets.split(",") if p in PRESETS] or ["dusk"]
     per_preset = max(1, min(per_preset, 4))

@@ -39,6 +39,22 @@ def fit(img: Image.Image, max_side: int = 768) -> Image.Image:
     return img.resize((w, h), Image.LANCZOS)
 
 
+def auto_crop_box(img: Image.Image, ratio=0.8, margin=0.18):
+    """Crop box (l, t, r, b) around the building: portrait 4:5, centred on the non-sky columns of the upper half."""
+    a = np.array(img.convert("RGB")).astype(int)
+    h, w = a.shape[:2]
+    sky = a[..., 2] > a[..., 0] + 40                       # blue sky pixels
+    cols = np.where(~sky[: int(h * 0.55)].all(0))[0]       # columns containing building in the upper half
+    if len(cols) < 10:
+        return (0, 0, w, h)
+    cx, bw = (cols.min() + cols.max()) / 2, (cols.max() - cols.min()) * (1 + 2 * margin)
+    cw = max(bw, h * ratio)                                # at least full height at 4:5
+    ch = min(h, cw / ratio)
+    cw = ch * ratio
+    l = int(min(max(cx - cw / 2, 0), max(w - cw, 0)))
+    return (l, 0, int(min(l + cw, w)), int(ch))
+
+
 def canny_map(img: Image.Image, low=80, high=180) -> Image.Image:
     g = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2GRAY)
     g = cv2.GaussianBlur(g, (3, 3), 0)

@@ -46,6 +46,7 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 <label>3 · Options the AI should propose</label><div class="chips" id="presets"></div>
 <div class="row"><div><label>Variations / option</label><input type="number" id="per" value="1" min="1" max="4"></div>
 <div><label>Seed (-1 random)</label><input type="number" id="seed" value="-1"></div></div>
+<label><input type=checkbox id="autocrop" checked style="width:auto"> Auto-crop to building (portrait)</label>
 <label>Engine</label><select id="engine"></select>
 <label>Control type</label><select id="modes"><option value="canny">Canny edges (sharp geometry)</option><option value="depth">Depth (softer, more freedom)</option><option value="canny,depth">Canny + Depth (best fidelity)</option></select>
 <div class="row"><div><label>Steps</label><input type="number" id="steps" value="28"></div><div><label>Guidance</label><input type="number" id="guid" value="7.5" step=".5"></div></div>
@@ -110,7 +111,7 @@ async function run(seedOverride,promptOverride,presetsOverride){
  if(f&&!sourceId)fd.append('image',f);else if(sourceId)fd.append('source_id',sourceId);else return alert('Choose an input image first');
  fd.append('prompt',promptOverride??$('prompt').value);fd.append('negative',$('neg').value);
  fd.append('presets',presetsOverride??[...document.querySelectorAll('#presets input:checked')].map(i=>i.value).join(','));
- fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());
+ fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());fd.append('autocrop',$('autocrop').checked?1:0);
  const rf=$('ref').files[0];if(rf&&!refId)fd.append('reference',rf);fd.append('use_ref',rf&&$('useref').checked?1:0);fd.append('ref_scale',$('rs').value);fd.append('steps',$('steps').value);
  fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);
  await addRegions(fd);$('go').disabled=true;$('out').innerHTML='';

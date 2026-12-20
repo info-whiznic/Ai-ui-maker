@@ -30,3 +30,10 @@ Tip for SDXL: use Canny + Depth together and structure strength ~0.8-1.0.
 
 ## Layout
 `app/pipeline.py` ControlNet pipeline · `app/presets.py` styles/prompts · `app/main.py` API · `static/index.html` UI
+
+## Example (real render, SD 1.5 + Canny + style reference, CPU, 640px, 20 steps, ~2.5 min)
+Input (auto-cropped) | Canny edges used by ControlNet | Output with the "Match reference (Moliya look)" preset
+
+<img src="examples/input_cropped.png" width="220"> <img src="examples/canny_edges.png" width="220"> <img src="examples/output_reference_preset_sd15_cpu.png" width="220">
+
+Closer results: use SDXL on a GPU, Canny + Depth, a reference render as the style reference (strength ~0.5), and add the jaali gate / name plate in an editor afterwards.

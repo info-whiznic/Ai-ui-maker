@@ -10,6 +10,16 @@ NEGATIVE = ("lowres, blurry, cartoon, sketch, 3d software screenshot, wireframe,
             "watermark, oversaturated, deformed")
 
 PRESETS = {
+    "reference": {
+        "label": "Match reference (Moliya look)",
+        "prompt": "three storey house facade at dusk, clear deep blue evening sky, tall green trees on both sides, "
+                  "beige sand plaster walls, large glass arched windows with thin black frames, "
+                  "warm glowing LED outline around the arches, wood soffit under balcony with downlights, "
+                  "glass balcony railing with hanging green creeper plants, laser-cut metal jaali gate, "
+                  "plants at entrance, wet road reflections",
+        "negative": "all walls wooden, wood panel walls, solid wooden windows, dark night, brown monochrome, "
+                    "interior, close-up",
+    },
     "dusk": {
         "label": "Warm dusk",
         "prompt": "blue hour dusk sky, warm LED cove lights and wall washers glowing, "
