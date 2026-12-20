@@ -1,4 +1,4 @@
-import io, json, random, threading, time, uuid
+import io, json, os, random, threading, time, uuid
 from pathlib import Path
 from fastapi import FastAPI, File, Form, UploadFile, HTTPException
 from fastapi.responses import FileResponse
@@ -27,7 +27,7 @@ def index():
 
 @app.get("/api/config")
 def config():
-    return {"mock": pipeline.MOCK, "base": BASE, "negative": NEGATIVE,
+    return {"mock": pipeline.MOCK, "default_engine": os.getenv("DEFAULT_ENGINE", "sdxl"), "base": BASE, "negative": NEGATIVE,
             "engines": {k: {"label": v["label"], "steps": v["steps"], "guidance": v["guidance"]} for k, v in pipeline.ENGINES.items()},
             "textures": list(TEXTURES), "extras": EXTRAS,
             "presets": {k: v["label"] for k, v in PRESETS.items()}}

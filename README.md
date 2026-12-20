@@ -19,6 +19,11 @@ uvicorn app.main:app --reload            # needs an NVIDIA GPU (8GB+ recommended
 MOCK=1 uvicorn app.main:app --reload     # UI/flow test, no GPU or model download
 ```
 Open http://localhost:8000. 
+## Free GPU (Google Colab)
+Open `colab_notebook.ipynb` in Colab ([open from GitHub](https://colab.research.google.com/github/info-whiznic/Ai-ui-maker/blob/claude/epic-ptolemy-x10bf4/colab_notebook.ipynb); a private repo can't be opened this way, so upload the file instead). Set the runtime to **T4 GPU**, choose the engine in cell 4, then **Run all**. The last cell prints a public `trycloudflare.com` link to the app.
+Private repo: add a Colab secret `GITHUB_TOKEN`. Optional `HF_TOKEN` avoids download rate limits. Kaggle works the same way (enable GPU + Internet).
+`DEFAULT_ENGINE=sd15|sdxl` sets the engine the UI starts on.
+
 ## Engines (pick in the UI)
 | Engine | Models | VRAM | Size |
 |---|---|---|---|

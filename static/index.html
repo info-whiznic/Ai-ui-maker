@@ -67,7 +67,7 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 <script>
 const $=id=>document.getElementById(id);let sourceId="";
 fetch('/api/config').then(r=>r.json()).then(c=>{$('mock').hidden=!c.mock;$('neg').value=c.negative;window.ENG=c.engines;buildParts(c);
- $('engine').innerHTML=Object.entries(c.engines).map(([k,v])=>`<option value=${k}>${v.label}</option>`).join('');$('engine').value='sdxl';setEng();
+ $('engine').innerHTML=Object.entries(c.engines).map(([k,v])=>`<option value=${k}>${v.label}</option>`).join('');$('engine').value=c.default_engine||'sdxl';setEng();
  $('presets').innerHTML=Object.entries(c.presets).map(([k,v],i)=>`<label><input type=checkbox value=${k} ${i<3?'checked':''}>${v}</label>`).join('')});
 function setEng(){const e=ENG[$('engine').value];$('steps').value=e.steps;$('guid').value=e.guidance}
 $('engine').onchange=setEng;
