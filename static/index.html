@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Facade Render Maker</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:#14161a;color:#e8e8ea;display:grid;grid-template-columns:340px 1fr;min-height:100vh}
+aside{padding:18px;background:#1c1f25;border-right:1px solid #2b2f38;overflow:auto}
+main{padding:18px}h1{font-size:18px;margin:0 0 14px}label{display:block;margin:12px 0 4px;color:#9aa0ac;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+textarea,input[type=text],input[type=number],select{width:100%;background:#12141a;color:inherit;border:1px solid #333845;border-radius:8px;padding:8px}
+textarea{min-height:70px;resize:vertical}.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips label{margin:0;text-transform:none;font-size:13px;color:#e8e8ea;background:#12141a;border:1px solid #333845;border-radius:99px;padding:5px 10px;cursor:pointer}
+.chips input{margin-right:5px}button{background:#e0a458;color:#1a1204;border:0;border-radius:8px;padding:10px 14px;font-weight:600;cursor:pointer;width:100%;margin-top:16px}
+button.sec{background:#2b2f38;color:#e8e8ea;margin-top:6px;width:auto;padding:6px 10px;font-weight:500;font-size:13px}button:disabled{opacity:.5}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+figure{margin:0;background:#1c1f25;border:1px solid #2b2f38;border-radius:12px;overflow:hidden}figure img{width:100%;display:block}
+figcaption{padding:10px;font-size:13px;color:#9aa0ac}figcaption b{color:#e8e8ea}.in{max-width:360px;margin-bottom:16px}
+.badge{background:#3a2d12;color:#e0a458;border-radius:6px;padding:2px 8px;font-size:12px}#status{margin:10px 0;color:#9aa0ac}
+</style></head><body>
+<aside>
+<h1>AI Facade Render Maker <span id="mock" class="badge" hidden>MOCK</span></h1>
+<label>1 · Input (3D model screenshot)</label><input type="file" id="file" accept="image/*">
+<label>2 · Your changes (prompt)</label>
+<textarea id="prompt" placeholder="e.g. beige plaster, wooden soffit ceiling, hanging swing on terrace, name plate 'Moliya Family'"></textarea>
+<label>3 · Options the AI should propose</label><div class="chips" id="presets"></div>
+<div class="row"><div><label>Variations / option</label><input type="number" id="per" value="1" min="1" max="4"></div>
+<div><label>Seed (-1 random)</label><input type="number" id="seed" value="-1"></div></div>
+<label>Control type</label><select id="modes"><option value="canny">Canny edges (sharp geometry)</option><option value="depth">Depth (softer, more freedom)</option><option value="canny,depth">Canny + Depth (best fidelity)</option></select>
+<div class="row"><div><label>Steps</label><input type="number" id="steps" value="28"></div><div><label>Guidance</label><input type="number" id="guid" value="7.5" step=".5"></div></div>
+<label>Structure strength <span id="csv">1.0</span></label><input type="range" id="cs" min="0.3" max="1.5" step=".05" value="1" style="width:100%">
+<label>Negative prompt</label><textarea id="neg"></textarea>
+<button id="go">Generate options</button>
+</aside>
+<main><div id="status">Upload a screenshot and press Generate.</div>
+<div id="input"></div><div class="pair" id="out"></div></main>
+<script>
+const $=id=>document.getElementById(id);let sourceId="";
+fetch('/api/config').then(r=>r.json()).then(c=>{$('mock').hidden=!c.mock;$('neg').value=c.negative;
+ $('presets').innerHTML=Object.entries(c.presets).map(([k,v],i)=>`<label><input type=checkbox value=${k} ${i<3?'checked':''}>${v}</label>`).join('')});
+$('cs').oninput=e=>$('csv').textContent=e.target.value;
+$('file').onchange=()=>{sourceId="";const f=$('file').files[0];if(f)$('input').innerHTML=`<figure class=in><img src="${URL.createObjectURL(f)}"><figcaption><b>Input</b></figcaption></figure>`};
+async function run(seedOverride,promptOverride,presetsOverride){
+ const fd=new FormData();const f=$('file').files[0];
+ if(f&&!sourceId)fd.append('image',f);else if(sourceId)fd.append('source_id',sourceId);else return alert('Choose an input image first');
+ fd.append('prompt',promptOverride??$('prompt').value);fd.append('negative',$('neg').value);
+ fd.append('presets',presetsOverride??[...document.querySelectorAll('#presets input:checked')].map(i=>i.value).join(','));
+ fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('steps',$('steps').value);
+ fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);
+ $('go').disabled=true;$('status').textContent='Generating… (first run downloads models)';
+ try{const r=await fetch('/api/generate',{method:'POST',body:fd});if(!r.ok)throw new Error(await r.text());
+  const d=await r.json();sourceId=d.source_id;$('status').textContent=`${d.options.length} options ready. Pick one, then "Refine" to keep its composition and change the prompt.`;
+  $('out').innerHTML=d.options.map(o=>`<figure><a href="${o.url}" target=_blank><img src="${o.url}"></a><figcaption><b>${o.label}</b> · seed ${o.seed}<br>
+  <button class=sec onclick="refine(${o.seed},'${o.preset}')">Refine this</button> <a class=sec style="color:#e0a458" href="${o.url}" download>Download</a></figcaption></figure>`).join('')}
+ catch(e){$('status').textContent='Error: '+e.message}finally{$('go').disabled=false}}
+function refine(seed,preset){$('seed').value=seed;$('per').value=1;window.scrollTo(0,0);
+ $('status').textContent=`Seed ${seed} locked. Edit the prompt on the left and press Generate to re-render the same composition with changes.`;
+ document.querySelectorAll('#presets input').forEach(i=>i.checked=i.value===preset)}
+$('go').onclick=()=>run();
+</script></body></html>
