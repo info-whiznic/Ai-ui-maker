@@ -25,6 +25,11 @@ details{margin-top:12px;background:#12141a;border:1px solid #333845;border-radiu
 <textarea id="prompt" placeholder="e.g. beige plaster, wooden soffit ceiling, hanging swing on terrace, name plate 'Moliya Family'"></textarea>
 <details open><summary>Customize colours &amp; materials</summary>
 <div id="parts"></div><label>Extras</label><div class="chips" id="extras"></div></details>
+<details><summary>Reference image (copy an exact material)</summary>
+<p style="font-size:12px;color:#9aa0ac;margin:8px 0">Upload a close-up photo of the stone, wood, plaster or tile you want. Tight crops of just the material work best.</p>
+<input type="file" id="ref" accept="image/*"><img id="refprev" style="width:100%;margin-top:8px;border-radius:8px" hidden>
+<label>Reference strength <span id="rsv">0.6</span></label><input type="range" id="rs" min="0.1" max="1" step=".05" value=".6" style="width:100%">
+<label><input type=checkbox id="useref" checked style="width:auto"> use reference</label></details>
 <label>3 · Options the AI should propose</label><div class="chips" id="presets"></div>
 <div class="row"><div><label>Variations / option</label><input type="number" id="per" value="1" min="1" max="4"></div>
 <div><label>Seed (-1 random)</label><input type="number" id="seed" value="-1"></div></div>
@@ -55,6 +60,8 @@ function customJSON(){const o={};PARTS.forEach(([k,,col,tex])=>{const c=$('c_'+k
  if(c&&c.dataset.on)d.color=c.value;if(t)tex?d.texture=t:d.material=t;if(Object.keys(d).length)o[k]=d});
  if($('r_rail').value)o.railing=$('r_rail').value;if($('r_ground').value)o.ground=$('r_ground').value;
  o.extras=[...document.querySelectorAll('#extras input:checked')].map(i=>i.value);return JSON.stringify(o)}
+$('rs').oninput=e=>$('rsv').textContent=e.target.value;
+let refId=false;$('ref').onchange=()=>{refId=false;const f=$('ref').files[0];if(f){$('refprev').src=URL.createObjectURL(f);$('refprev').hidden=false}};
 $('cs').oninput=e=>$('csv').textContent=e.target.value;
 $('file').onchange=()=>{sourceId="";const f=$('file').files[0];if(f)$('input').innerHTML=`<figure class=in><img src="${URL.createObjectURL(f)}"><figcaption><b>Input</b></figcaption></figure>`};
 async function run(seedOverride,promptOverride,presetsOverride){
@@ -62,11 +69,12 @@ async function run(seedOverride,promptOverride,presetsOverride){
  if(f&&!sourceId)fd.append('image',f);else if(sourceId)fd.append('source_id',sourceId);else return alert('Choose an input image first');
  fd.append('prompt',promptOverride??$('prompt').value);fd.append('negative',$('neg').value);
  fd.append('presets',presetsOverride??[...document.querySelectorAll('#presets input:checked')].map(i=>i.value).join(','));
- fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());fd.append('steps',$('steps').value);
+ fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());
+ const rf=$('ref').files[0];if(rf&&!refId)fd.append('reference',rf);fd.append('use_ref',rf&&$('useref').checked?1:0);fd.append('ref_scale',$('rs').value);fd.append('steps',$('steps').value);
  fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);
  $('go').disabled=true;$('status').textContent='Generating… (first run downloads models)';
  try{const r=await fetch('/api/generate',{method:'POST',body:fd});if(!r.ok)throw new Error(await r.text());
-  const d=await r.json();sourceId=d.source_id;$('status').textContent=`${d.options.length} options ready. Pick one, then "Refine" to keep its composition and change the prompt.`;
+  const d=await r.json();sourceId=d.source_id;if($('ref').files[0])refId=true;$('status').textContent=`${d.options.length} options ready. Pick one, then "Refine" to keep its composition and change the prompt.`;
   $('out').innerHTML=d.options.map(o=>`<figure><a href="${o.url}" target=_blank><img src="${o.url}"></a><figcaption><b>${o.label}</b> · seed ${o.seed}<br>
   <button class=sec onclick="refine(${o.seed},'${o.preset}')">Refine this</button> <a class=sec style="color:#e0a458" href="${o.url}" download>Download</a></figcaption></figure>`).join('')}
  catch(e){$('status').textContent='Error: '+e.message}finally{$('go').disabled=false}}

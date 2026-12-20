@@ -12,6 +12,7 @@ ENGINES = {
         "canny": os.getenv("CANNY_MODEL", "lllyasviel/control_v11p_sd15_canny"),
         "depth": os.getenv("DEPTH_MODEL", "lllyasviel/control_v11f1p_sd15_depth"),
         "size": 768, "steps": 28, "guidance": 7.5,
+        "ip_sub": "models", "ip_weight": os.getenv("IP_WEIGHT_SD15", "ip-adapter-plus_sd15.bin"),
     },
     "sdxl": {
         "label": "SDXL (better realism, 12GB+ VRAM)",
@@ -20,6 +21,7 @@ ENGINES = {
         "depth": os.getenv("SDXL_DEPTH_MODEL", "diffusers/controlnet-depth-sdxl-1.0-small"),
         "vae": os.getenv("SDXL_VAE", "madebyollin/sdxl-vae-fp16-fix"),
         "size": 1024, "steps": 30, "guidance": 6.0,
+        "ip_sub": "sdxl_models", "ip_weight": os.getenv("IP_WEIGHT_SDXL", "ip-adapter-plus_sdxl_vit-h.bin"),
     },
 }
 
@@ -55,8 +57,8 @@ def depth_map(img: Image.Image) -> Image.Image:
     return Image.fromarray(np.stack([d] * 3, -1))
 
 
-def _get_pipe(engine, modes):
-    key = (engine, tuple(modes))
+def _get_pipe(engine, modes, use_ref=False):
+    key = (engine, tuple(modes), use_ref)
     if key in _pipes:
         return _pipes[key]
     import torch
@@ -73,6 +75,8 @@ def _get_pipe(engine, modes):
     else:
         pipe = StableDiffusionControlNetPipeline.from_pretrained(cfg["base"], safety_checker=None, **kw)
     pipe.scheduler = UniPCMultistepScheduler.from_config(pipe.scheduler.config)
+    if use_ref:  # reference-image adapter (IP-Adapter) must load before CPU offload
+        pipe.load_ip_adapter("h94/IP-Adapter", subfolder=cfg["ip_sub"], weight_name=cfg["ip_weight"])
     if cuda:
         pipe.enable_model_cpu_offload()
         if engine == "sdxl":
@@ -83,7 +87,8 @@ def _get_pipe(engine, modes):
 
 
 def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
-             steps=None, guidance=None, control_scale=1.0, engine="sd15"):
+             steps=None, guidance=None, control_scale=1.0, engine="sd15",
+             reference=None, ref_scale=0.6):
     """Return (control_maps, images, seeds_used)."""
     cfg = ENGINES[engine]
     steps = steps or cfg["steps"]
@@ -95,15 +100,24 @@ def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
     if "depth" in modes:
         maps["depth"] = depth_map(src)
 
+    if reference is not None:
+        reference = ImageOps.exif_transpose(reference).convert("RGB")
+
     if MOCK:  # tint the edge/depth map so the UI flow can be tested without a GPU
         out = []
         for i, s in enumerate(seeds):
             base = ImageOps.colorize(ImageOps.grayscale(src), "#1b2a49", "#f4d9a8")
-            out.append(Image.blend(src, base, 0.35 + 0.1 * (i % 3)))
+            im = Image.blend(src, base, 0.35 + 0.1 * (i % 3))
+            if reference is not None:  # visible proof the reference is wired through
+                avg = reference.resize((1, 1), Image.LANCZOS).resize(im.size)
+                im = Image.blend(im, avg, ref_scale * 0.5)
+            out.append(im)
         return maps, out, seeds
 
     import torch
-    pipe = _get_pipe(engine, modes)
+    pipe = _get_pipe(engine, modes, reference is not None)
+    if reference is not None:
+        pipe.set_ip_adapter_scale(float(ref_scale))
     ctrl = [maps[m] for m in modes]
     multi = len(ctrl) > 1
     images = []
@@ -112,6 +126,7 @@ def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
                  image=ctrl if multi else ctrl[0],
                  num_inference_steps=steps, guidance_scale=guidance,
                  controlnet_conditioning_scale=[control_scale] * len(ctrl) if multi else control_scale,
-                 generator=torch.Generator("cpu").manual_seed(int(sd)))
+                 generator=torch.Generator("cpu").manual_seed(int(sd)),
+                 **({"ip_adapter_image": reference} if reference is not None else {}))
         images.append(r.images[0])
     return maps, images, seeds

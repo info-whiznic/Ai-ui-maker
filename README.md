@@ -7,6 +7,7 @@ with **Stable Diffusion + ControlNet** (canny edges and/or depth keep the geomet
 - **AI gives options**: one render per selected style preset (dusk / day / night / golden hour / overcast), with optional multiple variations each.
 - **You can change things**: add your own prompt edits, tune structure strength, steps, guidance, control type.
 - **Customize**: pick colour + texture for walls, soffit, frames, gate, side wall; railing and ground type; extras (car, people, plants, swing…). API: `custom` JSON field.
+- **Reference image**: upload a photo of a real material (stone, wood, plaster); IP-Adapter copies its look, ControlNet keeps the geometry. Strength slider 0-1.
 - **Refine**: click "Refine this" on an option to lock its seed, edit the prompt, and re-render the same composition.
 
 ## Run

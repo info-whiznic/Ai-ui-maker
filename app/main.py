@@ -38,6 +38,9 @@ async def generate(
     presets: str = Form("dusk,day,golden"),  # one option per preset -> "AI gives options"
     per_preset: int = Form(1),
     modes: str = Form("canny"),         # canny | depth | canny,depth
+    reference: UploadFile = File(None),  # photo of the exact material/texture to copy
+    use_ref: int = Form(0),             # 1 = apply the saved reference of this source
+    ref_scale: float = Form(0.6),       # 0 = ignore reference, 1 = follow it strongly
     custom: str = Form("{}"),           # JSON: colours / textures / extras per building part
     engine: str = Form("sd15"),         # sd15 | sdxl
     steps: int = Form(0),               # 0 = engine default
@@ -55,6 +58,9 @@ async def generate(
 
     if engine not in pipeline.ENGINES:
         raise HTTPException(400, "Unknown engine")
+    if reference is not None and reference.filename:
+        Image.open(io.BytesIO(await reference.read())).convert("RGB").save(OUT / f"{sid}_ref.png")
+    ref_img = Image.open(OUT / f"{sid}_ref.png") if use_ref and (OUT / f"{sid}_ref.png").exists() else None
     src = Image.open(OUT / f"{sid}_input.png")
     mode_list = [m for m in modes.split(",") if m in ("canny", "depth")] or ["canny"]
     keys = [p for p in presets.split(",") if p in PRESETS] or ["dusk"]
@@ -73,11 +79,12 @@ async def generate(
             seeds = [seed + i for i in range(per_preset)]
         maps, imgs, used = pipeline.generate(
             src, full, negative, mode_list, per_preset, seeds,
-            steps=steps, guidance=guidance, control_scale=control_scale, engine=engine)
+            steps=steps, guidance=guidance, control_scale=control_scale, engine=engine,
+            reference=ref_img, ref_scale=max(0.0, min(ref_scale, 1.0)))
         for m, im in maps.items():
             name = f"{sid}_{m}.png"; im.save(OUT / name); maps_url[m] = f"/outputs/{name}"
         for im, s in zip(imgs, used):
-            name = f"{sid}_{key}_{s}_{int(time.time())}.png"
+            name = f"{sid}_{key}_{s}_{uuid.uuid4().hex[:6]}.png"
             im.save(OUT / name)
             options.append({"preset": key, "label": PRESETS[key]["label"],
                             "seed": s, "url": f"/outputs/{name}", "prompt": full})
