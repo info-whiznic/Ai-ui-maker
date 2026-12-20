@@ -663,3 +663,36 @@ def test_lock_structure_redraws_missing_edges():
     out = finish.lock_structure(flat, src, 0.9)
     assert min(out.getpixel((x, 100))[0] for x in range(96, 108)) < 120
     assert out.getpixel((10, 10)) == (230, 230, 230)
+
+
+def _arch_picture():
+    from app import finish
+    im = np.full((420, 400, 3), 225, np.uint8)
+    for x in (50, 150, 250):
+        T = finish._arch_template(48, 140)
+        ys, xs = np.nonzero(T > 0); im[ys + 200, xs + x] = 20
+    return Image.fromarray(im)
+
+
+def test_detect_arches_finds_a_row():
+    from app import finish
+    boxes = finish.detect_arches(_arch_picture())
+    assert len(boxes) >= 2 and all(h > w for _, _, w, h in boxes)
+    xs = [b[0] for b in boxes]; assert xs == sorted(xs)
+    assert finish.detect_arches(Image.new("RGB", (300, 300), (200, 200, 200))) == []      # nothing to find
+    assert len(finish.arch_masks(_arch_picture())) == len(boxes)
+
+
+def test_detect_and_match_endpoints(client):
+    r = client.post("/api/upload", files={"image": ("a.png", _png(_arch_picture()), "image/png")}) if False else None
+    from app import main
+    name = "arches_test.png"; _arch_picture().save(main.OUT / name)
+    src = f"/outputs/{name}"
+    d = client.post("/api/detect_arches", data={"source": src}).json()
+    assert d["count"] == len(d["boxes"]) and d["count"] >= 2
+    ref = Image.new("RGB", (200, 260), (60, 120, 200))
+    r = client.post("/api/match_reference", data={"source": src, "arches": 1, "grade": 0.5, "swap_sky": 0, "foliage": 0},
+                    files={"reference": ("r.png", _png(ref), "image/png")})
+    assert r.status_code == 200 and _wait(client, r.json()["job_id"])["status"] == "done"
+    r = client.post("/api/match_reference", data={"source": src, "remove_boxes": "oops"}, files={"reference": ("r.png", _png(ref), "image/png")})
+    assert r.status_code == 400

@@ -147,3 +147,6 @@ The Docker files are written but have **not been built or run** (no Docker daemo
 Second pass: openings are now exact pointed-arch shapes (`finish.pointed_arch`) turned into dark reflective glass with black frames and mullions (`dark_glass`), each arch gets its own LED outline (`glow_outline`, no merging), and unwanted objects such as a hallucinated car are painted out (`remove_region`). Colour match 87 %, structure 56 %.
 
 Third pass: `finish.lock_structure` softly re-draws input edges the render lost, lifting structure 56 → 63.5 % (colour 88.6 %). Full strength reaches 67 % but leaves visible line artefacts, so 0.7 is the default.
+
+### Auto-detect arches + Match-reference UI
+`finish.detect_arches` / `POST /api/detect_arches` find pointed arch openings automatically; `/api/match_reference` takes `arches=1` (dark glass + per-arch glow) and `remove_boxes` (paint out an object). In the UI: Edit objects → mode **Match a reference look**, with a *Preview arch detection* button that outlines what it found. Limits: may miss arches whose outline is faint or not on the same sill line; round or flat arches are not detected.

@@ -14,10 +14,10 @@ Tested on: SketchUp facade, massing sketch, the Moliya reference, 14 example ren
 | 6 | Hallucinated car, merged arch glow, wooden-slat glass | AI render | `remove_region`, `pointed_arch`, `dark_glass`, `glow_outline` |
 
 ## Still open
-1. Arch/gate/plate positions in `tools/compose_match_reference.py` are hand-fitted to one input; other models need new coordinates (no auto-detect of arches yet).
+1. Arches are now auto-detected (`finish.detect_arches`: arch-outline matching on the edge map, keeps the biggest row sharing a sill line). Tested: SketchUp facade finds 3 of 5 (misses the leftmost arch and the low door arch), the AI render finds all 5 but a little wide (shrunk 10 % inside the trim). Gate and name-plate positions in `tools/compose_match_reference.py` are still hand-fitted.
 2. `lock_structure` at high strength leaves visible lines (stairs through glass, speckles on the gate); default 0.7 is a compromise.
 3. Real AI render quality is capped on CPU/SD1.5 (structure 63 %, wooden-looking gate, no wet road, no swing). Needs a GPU / SDXL run.
 4. Grade-to-reference tints neutral massing sketches brown/grey; lower `grade` for sketches.
 5. Dark neighbour blocks can be mistaken for sky or building by `auto_sky` on busy skylines.
 6. Not run on real hardware: SketchUp scripts, SDXL, auto-tune, SAM, Docker build.
-7. `/api/match_reference` has no UI control yet.
+7. ~~No UI for `/api/match_reference`~~ done: Objects panel, mode "Match a reference look" (reference upload, sky, trees, grade, arch detection preview, wet road, remove a painted object).

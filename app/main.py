@@ -1335,7 +1335,7 @@ async def api_match_reference(
     source: str = Form(...), reference: UploadFile = File(...),
     grade: float = Form(0.7), swap_sky: int = Form(1), foliage: int = Form(1), road: float = Form(0.0), base_y: float = Form(0.9),
     downlights: int = Form(0), soffit: UploadFile = File(None), glass: UploadFile = File(None), trim: int = Form(0),
-    lamps: str = Form("[]"), upscale: int = Form(0),
+    lamps: str = Form("[]"), upscale: int = Form(0), arches: int = Form(0), remove_boxes: str = Form("[]"),
 ):
     """Pull a render toward a reference image: sky, side foliage, colour grade, wet road, plus optional lights on
     a soffit (downlights), glass openings (warm outline) and wall lamps (list of [x, y] fractions)."""
@@ -1348,6 +1348,11 @@ async def api_match_reference(
     except Exception:
         raise HTTPException(400, "lamps must be a JSON list of [x, y] fractions")
 
+    try:
+        remove_list = [tuple(int(v) for v in b) for b in json.loads(remove_boxes or "[]")][:6]
+    except Exception:
+        raise HTTPException(400, "remove_boxes must be a JSON list of [x0, y0, x1, y1] pixel boxes")
+
     def work(progress, job):
         out = img; steps = []
         if swap_sky:
@@ -1356,6 +1361,15 @@ async def api_match_reference(
             out, _ = finishmod.add_foliage_from_reference(out, ref); steps.append("foliage")
         if grade > 0:
             out = finishmod.grade_to_reference(out, ref, max(0.0, min(grade, 1.0))); steps.append("grade")
+        if arches:
+            ms = finishmod.arch_masks(out)
+            if not ms: steps.append("arches: none found")
+            for m in ms: out = finishmod.dark_glass(out, m)
+            for m in ms: out = finishmod.glow_outline(out, m, strength=0.8)
+            if ms: steps.append(f"{len(ms)} arches (glass + glow)")
+        if remove_list:
+            for b in remove_list: out = finishmod.remove_region(out, b)
+            steps.append("removed object")
         if road > 0:
             out = finishmod.wet_road(out, base_y, max(0.0, min(road, 1.0))); steps.append("wet road")
         if soff is not None:
@@ -1367,3 +1381,11 @@ async def api_match_reference(
         progress(job["total"])
         yield _maybe_up(out, upscale), 0, "Matched to reference", "match reference: " + ", ".join(steps)
     return _start_simple_job({"kind": "inpaint", "object": "match", "source": name}, 1, "Matching the reference", work)
+
+
+@app.post("/api/detect_arches")
+async def api_detect_arches(source: str = Form(...)):
+    """Find pointed-arch openings in a picture: boxes [x, y, w, h] in pixels, left to right."""
+    name, img = _load_source(source)
+    boxes = finishmod.detect_arches(img)
+    return {"count": len(boxes), "boxes": boxes, "size": list(img.size)}
