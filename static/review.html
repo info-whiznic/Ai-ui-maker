@@ -13,23 +13,24 @@ input,textarea{width:100%;background:#12141a;color:inherit;border:1px solid #333
 #ov{position:fixed;inset:0;background:#000d;display:none;align-items:center;justify-content:center;padding:14px}#ov.on{display:flex}#ov img{max-width:100%;max-height:100%;border-radius:8px}
 .ba{position:relative}.ba img.t{position:absolute;inset:0;clip-path:inset(0 50% 0 0)}
 </style></head><body>
-<h1 id="t"></h1><p class="intro" id="i"></p>
+<h1 id="t"></h1><div id="ver" style="margin:0 0 8px"></div><p class="intro" id="i"></p>
 <div class="grid" id="g"></div>
 <h2 style="font-size:16px;margin-top:26px">Comments</h2><div id="cms"></div>
-<div style="display:grid;gap:8px;max-width:520px;margin-top:10px"><input id="nm" placeholder="Your name" maxlength="40"><textarea id="tx" rows="3" maxlength="500" placeholder="Your feedback (mention the option number if it is about one design)"></textarea><button onclick="send()">Send comment</button></div>
+<div style="display:grid;gap:8px;max-width:520px;margin-top:10px"><input id="nm" placeholder="Your name" maxlength="40"><textarea id="tx" rows="3" maxlength="500" placeholder="Your feedback (mention the option number if it is about one design)"></textarea><label style="font-size:13px;color:#9aa0ac"><input type="checkbox" id="chg" style="width:auto"> This is a change request (the designer will see it flagged)</label><button onclick="send()">Send comment</button></div>
 <div id="ov" onclick="this.classList.remove('on')"><img id="ovi"></div>
 <script>
-const tok=location.pathname.split('/').pop(),$=i=>document.getElementById(i);let D=null;
+const tok=location.pathname.split('/').pop(),$=i=>document.getElementById(i);let D=null,V=-1;
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
-async function load(){D=await (await fetch('/api/review/'+tok)).json();$('t').textContent=D.title;$('i').textContent=D.intro;document.title=D.title;
+async function load(){D=await (await fetch('/api/review/'+tok+'?v='+V)).json();$('t').textContent=D.title;$('i').textContent=(D.note?'Update: '+D.note+'\n\n':'')+D.intro;
+ $('ver').innerHTML=D.versions>1?'Version: '+Array.from({length:D.versions},(_,k)=>`<button class="sec" style="${k==D.version?'outline:2px solid #e0a458':''}" onclick="V=${k};load()">${k+1}${k==D.versions-1?' (latest)':''}</button>`).join(' '):'';document.title=D.title;
  const votes=Object.values(D.votes);const me=localStorage.getItem('rv_'+tok);
  $('g').innerHTML=D.options.map((o,i)=>`<figure class="${me==i?'pick':''}"><img src="${o.url}" onclick="big('${o.url}')"><figcaption><b>Option ${i+1}${o.label?' · '+esc(o.label):''}</b>
   <div style="display:flex;gap:8px;align-items:center"><button onclick="vote(${i})">${me==i?'✓ Your pick':'I prefer this one'}</button><span style="color:#9aa0ac">${votes.filter(v=>v==i).length} vote(s)</span>${D.has_input?`<button class="sec" onclick="cmp(${i})">Before / after</button>`:''}</div></figcaption></figure>`).join('');
- $('cms').innerHTML=D.comments.length?D.comments.map(c=>`<div class="cm"><b>${esc(c.name)}</b>${c.option>=0?` <small>on option ${c.option+1}</small>`:''}<br>${esc(c.text)}</div>`).join(''):'<div class="cm"><small>No comments yet.</small></div>'}
+ $('cms').innerHTML=D.comments.length?D.comments.map(c=>`<div class="cm"><b>${esc(c.name)}</b>${c.kind==='change'?' <small style="color:#e0a458">change request'+(c.resolved?' · done':'')+'</small>':''}${c.option>=0?` <small>on option ${c.option+1}</small>`:''}<br>${esc(c.text)}</div>`).join(''):'<div class="cm"><small>No comments yet.</small></div>'}
 function big(u){$('ovi').src=u;$('ov').classList.add('on')}
 function cmp(i){const u=D.options[i].url;document.getElementById('ov').innerHTML=`<div class="ba" onclick="event.stopPropagation()" style="width:min(900px,94vw)"><img src="${u}" style="width:100%"><img class="t" id="bt" src="/api/review/${tok}/image/-1" style="width:100%"><input type=range min=0 max=100 value=50 style="width:100%;margin-top:8px" oninput="bt.style.clipPath='inset(0 '+(100-this.value)+'% 0 0)'"></div>`;$('ov').classList.add('on');$('ov').onclick=e=>{if(e.target.id==='ov'){$('ov').classList.remove('on');$('ov').innerHTML='<img id="ovi">'}}}
 async function vote(i){const fd=new FormData();fd.append('option',i);fd.append('voter',$('nm').value||localStorage.getItem('rv_name')||'Client');await fetch(`/api/review/${tok}/vote`,{method:'POST',body:fd});localStorage.setItem('rv_'+tok,i);load()}
-async function send(){const t=$('tx').value.trim();if(!t)return;const fd=new FormData();fd.append('name',$('nm').value||'Client');fd.append('text',t);localStorage.setItem('rv_name',$('nm').value);
+async function send(){const t=$('tx').value.trim();if(!t)return;const fd=new FormData();fd.append('name',$('nm').value||'Client');fd.append('text',t);fd.append('kind',$('chg').checked?'change':'comment');localStorage.setItem('rv_name',$('nm').value);
  const r=await fetch(`/api/review/${tok}/comment`,{method:'POST',body:fd});if(!r.ok){alert((await r.json()).detail);return}$('tx').value='';load()}
 $('nm').value=localStorage.getItem('rv_name')||'';load();
 </script></body></html>

@@ -68,11 +68,11 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 <div id="slots"></div></details>
 <details id="objd"><summary>Objects: add a swing, seating, plants… (inpainting)</summary>
 <p style="font-size:12px;color:#9aa0ac;margin:8px 0">1) Click <b>Edit objects</b> on a result. 2) Pick the object and style. 3) Paint where it should go (slightly larger than the object). 4) Press Add object. Only the painted area is redrawn.</p>
-<label>Mode</label><select id="o_mode" onchange="omode()"><option value="ai">AI draws the object</option><option value="photo">Use my object photo (reliable)</option><option value="texture">Paste an exact texture / pattern (no AI)</option><option value="text">Add real text, e.g. a name plate (no AI)</option><option value="sky">Swap sky / environment (no AI)</option><option value="glass">Glass: reflections &amp; warm window glow (no AI)</option><option value="sun">Sun &amp; shadows after a sky swap (no AI)</option><option value="scatter">Scatter people / plants / cars (library)</option></select>
+<label>Mode</label><select id="o_mode" onchange="omode()"><option value="ai">AI draws the object</option><option value="photo">Use my object photo (reliable)</option><option value="texture">Paste an exact texture / pattern (no AI)</option><option value="text">Add real text, e.g. a name plate (no AI)</option><option value="sky">Swap sky / environment (no AI)</option><option value="glass">Glass: reflections &amp; warm window glow (no AI)</option><option value="sun">Sun &amp; shadows after a sky swap (no AI)</option><option value="scatter">Scatter people / plants / cars (library)</option><option value="relight">Depth lighting (uses a depth model)</option></select>
 <div id="o_photo" hidden><label>Saved objects</label><select id="o_lib" onchange="$('o_file').value=''"><option value="">- upload a new photo -</option></select>
 <button class="sec" style="margin:4px 0" onclick="delLib()">Delete saved object</button>
 <label>Object photo</label><input type=file id="o_file" accept="image/*"><p style="font-size:11px;color:#9aa0ac;margin:4px 0">PNG with transparent background is best; a photo on a plain background is cut out automatically.</p>
-<label>Save to library as</label><input type=text id="o_save" placeholder="optional, e.g. Cane swing"><label>Library category</label><input type=text id="o_cat" placeholder="People, Plants, Cars…" value="Other"><label>Import a pack (zip of photos)</label><div class="row"><input type=file id="o_pack" accept=".zip"><button class="sec" style="margin:0" onclick="importPack()">Import</button></div>
+<label>Save to library as</label><input type=text id="o_save" placeholder="optional, e.g. Cane swing"><label>Library category</label><input type=text id="o_cat" placeholder="People, Plants, Cars…" value="Other"><button class="sec" style="margin:4px 0" onclick="installStarter()" title="Simple trees, plants, people and cars drawn by the app: fine for concepts, import real photos for final images">Install starter set (stylised trees, people, cars)</button><label>Import a pack (zip of photos)</label><div class="row"><input type=file id="o_pack" accept=".zip"><button class="sec" style="margin:0" onclick="importPack()">Import</button></div>
 <label>Anchor</label><select id="o_anchor"><option value="bottom">Stands on the floor</option><option value="top">Hangs from above (swing)</option><option value="center">Centre</option></select>
 <label><input type=checkbox id="o_shadow" checked style="width:auto"> Add shadow</label><label><input type=checkbox id="o_harm" checked style="width:auto"> AI-blend lighting (slower)</label></div>
 <div id="o_sky" hidden><p style="font-size:11px;color:#9aa0ac;margin:4px 0">The sky is found automatically (or select it yourself with Select surface). Press Swap sky; no painting needed.</p><label>Sky</label><select id="o_skystyle"></select>
@@ -85,18 +85,24 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 <label>Shadow softness <span id="o_sfv">0.3</span></label><input type=range id="o_sf" min="0" max="1" step=".05" value=".3" style="width:100%" oninput="$('o_sfv').textContent=this.value">
 <label>Strength <span id="o_ssv">0.5</span></label><input type=range id="o_ss" min="0" max="1" step=".05" value=".5" style="width:100%" oninput="$('o_ssv').textContent=this.value">
 <label>Ground line (where the building meets the ground) <span id="o_gyv">0.88</span></label><input type=range id="o_gy" min=".4" max=".97" step=".01" value=".88" style="width:100%" oninput="$('o_gyv').textContent=this.value"></div>
+<div id="o_rel" hidden><p style="font-size:11px;color:#9aa0ac;margin:4px 0">Estimates the depth of the picture and shades each face by its angle to the sun, so recesses, fins and side walls get believable light. First use downloads a depth model (~500 MB) and takes ~20 s on CPU. The sky is left alone.</p>
+<label>Sun direction <span id="o_raz">35</span>°</label><input type=range id="o_ra" min="-85" max="85" value="35" style="width:100%" oninput="$('o_raz').textContent=this.value">
+<label>Sun height <span id="o_rel_v">45</span>°</label><input type=range id="o_re" min="3" max="85" value="45" style="width:100%" oninput="$('o_rel_v').textContent=this.value">
+<label>Strength <span id="o_rsv">0.6</span></label><input type=range id="o_rs" min="0" max="1" step=".05" value=".6" style="width:100%" oninput="$('o_rsv').textContent=this.value"></div>
 <div id="o_scat" hidden><p style="font-size:11px;color:#9aa0ac;margin:4px 0">Paint the area (a footpath, a lawn). Copies of one library object are placed on it, bigger toward the bottom of the area.</p>
 <label>Library object</label><select id="o_slib"></select><div class="row"><div><label>How many</label><input type=number id="o_scnt" value="5" min="1" max="40"></div><div><label>Seed (-1 random)</label><input type=number id="o_sseed" value="-1"></div></div>
 <label>Height at the back / front (% of image) <span id="o_shv">5 – 12</span></label><div class="row"><input type=range id="o_smin" min="2" max="40" value="5" oninput="shv()"><input type=range id="o_smax" min="2" max="40" value="12" oninput="shv()"></div></div>
 <div id="o_glass" hidden><p style="font-size:11px;color:#9aa0ac;margin:4px 0">Select the glass first (Select surface, then "all similar areas" to catch every pane). Reflection shows the chosen sky in the glass; glow lights the windows from inside (best at dusk/night).</p>
 <label>Reflected sky</label><select id="o_gstyle"></select>
 <label>Reflection shows</label><select id="o_genv"><option value="sky">Sky only</option><option value="scene">Sky + street (from this render)</option></select><label>Reflection <span id="o_grv">0.4</span></label><input type=range id="o_gr" min="0" max="1" step=".05" value=".4" style="width:100%" oninput="$('o_grv').textContent=this.value">
-<label>Warm interior glow <span id="o_ggv">0</span></label><input type=range id="o_gg" min="0" max="1" step=".05" value="0" style="width:100%" oninput="$('o_ggv').textContent=this.value">
+<label><input type=checkbox id="o_groom" style="width:auto"> Hint of a room behind each window (best with glow)</label><label>Warm interior glow <span id="o_ggv">0</span></label><input type=range id="o_gg" min="0" max="1" step=".05" value="0" style="width:100%" oninput="$('o_ggv').textContent=this.value">
 <label>Glow halo <span id="o_gbv">0.5</span></label><input type=range id="o_gb" min="0" max="1" step=".05" value=".5" style="width:100%" oninput="$('o_gbv').textContent=this.value"></div>
 <div id="o_tex" hidden><label>Material library</label><div id="o_matgrid"></div><div id="o_matnote" style="font-size:11px;color:#9aa0ac"></div>
 <label>Or your texture / pattern image</label><input type=file id="o_texfile" accept="image/*"><p style="font-size:11px;color:#9aa0ac;margin:4px 0">E.g. a crop of the jaali gate panel. It is pasted exactly, with the render's own light and shadow kept on it.</p>
 <button class="sec" style="margin:4px 0" onclick="suggestMat()" title="Compares the selected surface (or your texture file) with every library material">Suggest best match</button><div id="o_sugg" style="font-size:12px;color:#9aa0ac"></div>
 <label><input type=checkbox id="o_tint" style="width:auto"> Tint material to a colour</label><input type=color id="o_tintc" value="#c8a982" onchange="$('o_tint').checked=true"><label>Tint strength <span id="o_tsv">0.8</span></label><input type=range id="o_ts" min="0" max="1" step=".05" value=".8" style="width:100%" oninput="$('o_tsv').textContent=this.value">
+<label>Edge softness <span id="o_fev">1.5</span> px</label><input type=range id="o_fe" min="0" max="20" step=".5" value="1.5" style="width:100%" oninput="$('o_fev').textContent=this.value">
+<label>Edge contact shadow <span id="o_esv">0</span></label><input type=range id="o_es" min="0" max="1" step=".05" value="0" style="width:100%" oninput="$('o_esv').textContent=this.value">
 <label><input type=checkbox id="o_persp" style="width:auto"> Perspective-correct (corners found automatically)</label>
 <button class="sec" style="margin:2px 0" onclick="oquad=[];otool='quad';oredraw();$('status').textContent='Click the 4 corners of the surface on the image, clockwise from top-left.'" title="More exact than automatic corners">Pick the 4 corners myself</button>
 <label>Fit</label><select id="o_texmode"><option value="fit">Stretch to the painted area</option><option value="tile">Repeat (tile)</option></select>
@@ -122,11 +128,11 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 <div class="row"><div><label>Steps</label><input type="number" id="steps" value="28"></div><div><label>Guidance</label><input type="number" id="guid" value="7.5" step=".5"></div></div>
 <label>Structure strength <span id="csv">1.0</span></label><input type="range" id="cs" min="0.3" max="1.5" step=".05" value="1" style="width:100%">
 <label>Negative prompt</label><textarea id="neg"></textarea></div>
-<button id="go">Generate options</button><button id="draft" class="sec" style="width:100%;margin-top:8px" title="Fast preview: no upscale, fewer steps, one option" onclick="run(undefined,undefined,undefined,true)">Quick draft (fast preview)</button>
+<button id="go">Generate options</button><button id="draft" class="sec" style="width:100%;margin-top:8px" title="Fast preview: no upscale, fewer steps, one option" onclick="run(undefined,undefined,undefined,true)">Quick draft (fast preview)</button><button id="autoset" class="sec" style="width:100%;margin-top:8px" title="Combines palettes, lighting styles and your settings into 5 different looks, scores them, and makes a client link" onclick="autoSet()">Auto: 5 looks + client link</button>
 </aside>
 <main><div id="steps3"><span><b>1</b> Upload your 3D screenshot</span><span><b>2</b> Pick colours / looks, press Generate</span><span><b>3</b> Pick a result, then swap sky, apply materials or add objects</span><button class="sec" onclick="this.parentNode.remove();localStorage.setItem('hide3',1)">Got it</button></div>
 <div id="status">Upload a screenshot and press Generate.</div>
-<div id="favbar" style="margin:0 0 10px" hidden><button class="sec" onclick="compareFavs()">★ Compare favourites (<span id="favn">0</span>)</button> <button class="sec" onclick="shareFavs()">Share favourites with client</button></div>
+<div id="favbar" style="margin:0 0 10px" hidden><button class="sec" onclick="compareFavs()">★ Compare favourites (<span id="favn">0</span>)</button> <button class="sec" onclick="shareFavs()">Share favourites with client</button> <button class="sec" onclick="deckFavs()">Download deck (PDF)</button></div>
 <div id="prog" hidden><div class="meta"><span id="pstage"><b>Waiting…</b></span><span id="ppct"></span></div>
 <div class="bar"><i id="pbar"></i></div><div class="meta"><span id="peta"></span><span id="pcount"></span><button class="sec" id="pcancel" onclick="cancelJob()">Cancel</button></div></div>
 <div id="objed" hidden><div id="chain" hidden></div><div class="tools"><b style="font-size:13px">Objects editor</b>
@@ -142,6 +148,7 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 <div id="input"></div><div class="maps" id="maps"></div>
 <div class="pair" id="out"></div>
 <div id="out2h" hidden><h2>Object edits</h2></div><div class="pair" id="out2"></div>
+<h2>Client links</h2><div id="reviews" style="font-size:13px"><span style="color:#9aa0ac">No links yet. Use Share on a result.</span></div>
 <h2>History</h2><div id="projbar" style="display:flex;gap:6px;align-items:center;margin-bottom:6px"><span style="font-size:12px;color:#9aa0ac">Project</span><select id="proj" style="width:auto" onchange="setProj(this.value)"></select><button class="sec" style="margin:0" onclick="newProj()">New project</button></div><div id="hist"><span style="font-size:12px">No renders yet.</span></div></main>
 <script>
 const $=id=>document.getElementById(id);const escH=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));let sourceId="";
@@ -186,8 +193,8 @@ async function addRegions(fd){for(let i=0;i<3;i++){const f=$('rf'+i).files[0];if
 
 let ocv,octx,opaint,oimg=null,osrc='',otool='brush',odrawing=false,ostart=null,osnap=null;
 function otl(){['ob','orc','oe','osel','ouns'].forEach(k=>$(k).classList.remove('on'));$({brush:'ob',rect:'orc',erase:'oe',sel:'osel',unsel:'ouns'}[otool]).classList.add('on')}
-function omode(){const m=$('o_mode').value;$('o_photo').hidden=m!=='photo';$('o_tex').hidden=m!=='texture';$('o_txt').hidden=m!=='text';$('o_sky').hidden=m!=='sky';$('o_glass').hidden=m!=='glass';$('o_sun').hidden=m!=='sun';$('o_scat').hidden=m!=='scatter';$('o_aiopts').hidden=m!=='ai';$('o_airow').hidden=m!=='ai';
- $('o_go').textContent={ai:'Add object',photo:'Place my object',texture:'Apply texture',text:'Add text',sky:'Swap sky',glass:'Apply glass effect',sun:'Cast sun & shadows',scatter:'Scatter objects'}[m];if(m==='photo'||m==='scatter')loadLib();if(m==='texture'&&!$('o_matgrid').children.length)loadMats()}
+function omode(){const m=$('o_mode').value;$('o_photo').hidden=m!=='photo';$('o_tex').hidden=m!=='texture';$('o_txt').hidden=m!=='text';$('o_sky').hidden=m!=='sky';$('o_glass').hidden=m!=='glass';$('o_sun').hidden=m!=='sun';$('o_scat').hidden=m!=='scatter';$('o_rel').hidden=m!=='relight';$('o_aiopts').hidden=m!=='ai';$('o_airow').hidden=m!=='ai';
+ $('o_go').textContent={ai:'Add object',photo:'Place my object',texture:'Apply texture',text:'Add text',sky:'Swap sky',glass:'Apply glass effect',sun:'Cast sun & shadows',scatter:'Scatter objects',relight:'Light from depth'}[m];if(m==='photo'||m==='scatter')loadLib();if(m==='texture'&&!$('o_matgrid').children.length)loadMats()}
 async function loadLib(){const l=await (await fetch('/api/library')).json();const cur=$('o_lib').value,cs=$('o_slib').value;const opts=l.map(x=>`<option value="${x.id}">${escH(x.category)} · ${escH(x.name)}</option>`).join('');$('o_lib').innerHTML='<option value="">- upload a new photo -</option>'+opts;$('o_slib').innerHTML=opts||'<option value="">(library is empty)</option>';$('o_lib').value=cur;if(cs)$('o_slib').value=cs}
 async function importPack(){const f=$('o_pack').files[0];if(!f)return alert('Choose a .zip of PNG/JPG photos first.');const fd=new FormData();fd.append('pack',f);fd.append('category',$('o_cat').value||'Other');const r=await fetch('/api/library/pack',{method:'POST',body:fd});const d=await r.json();$('status').textContent=r.ok?d.added.length+' objects added to the library.':'Import failed: '+d.detail;loadLib()}
 async function delLib(){const id=$('o_lib').value;if(!id)return;await fetch('/api/library/'+id,{method:'DELETE'});loadLib()}
@@ -208,7 +215,7 @@ OC.onpointermove=e=>{if(!odrawing)return;const p=opos(e);if(otool=='rect'){const
 OC.onpointerup=()=>{odrawing=false};
 async function addObject(){if(!oimg)return alert('Click "Edit objects" on a result first.');
  const t=document.createElement('canvas');t.width=opaint.width;t.height=opaint.height;const x=t.getContext('2d');x.fillStyle='#000';x.fillRect(0,0,t.width,t.height);x.drawImage(opaint,0,0);
- const blob=await new Promise(r=>t.toBlob(r,'image/png'));const fd=new FormData();const isSky=['sky','sun'].includes($('o_mode').value);
+ const blob=await new Promise(r=>t.toBlob(r,'image/png'));const fd=new FormData();const isSky=['sky','sun','relight'].includes($('o_mode').value);
  const mode=$('o_mode').value;fd.append('source',osrc);if(!isSky||hasPaint())fd.append('mask',blob,'mask.png');fd.append('engine',$('engine').value);fd.append('upscale',$('upscale').checked?1:0);
  let url='/api/inpaint';
  if(mode==='photo'){url='/api/place_object';const f=$('o_file').files[0],lib=$('o_lib').value;if(!f&&!lib){alert('Choose your object photo or a saved object first.');return}
@@ -216,9 +223,10 @@ async function addObject(){if(!oimg)return alert('Click "Edit objects" on a resu
   fd.append('anchor',$('o_anchor').value);fd.append('shadow',$('o_shadow').checked?1:0);fd.append('harmonize',$('o_harm').checked?1:0)}
  else if(mode==='sky'){url='/api/sky_swap';const sf=$('o_skyfile').files[0];fd.append('style',$('o_skystyle').value);if(sf)fd.append('sky_photo',sf);fd.append('relight',$('o_rl').value)}
  else if(mode==='sun'){url='/api/sun';fd.append('style',$('o_sunstyle').value);fd.append('azimuth',$('o_sa').value);fd.append('elevation',$('o_se').value);fd.append('softness',$('o_sf').value);fd.append('strength',$('o_ss').value);fd.append('ground_y',$('o_gy').value)}
+ else if(mode==='relight'){url='/api/relight';fd.append('azimuth',$('o_ra').value);fd.append('elevation',$('o_re').value);fd.append('strength',$('o_rs').value)}
  else if(mode==='scatter'){url='/api/scatter';const lib=$('o_slib').value;if(!lib){alert('Pick a library object (add some in the photo mode first).');return}fd.append('library_id',lib);fd.append('count',$('o_scnt').value);fd.append('seed',$('o_sseed').value);fd.append('min_height',$('o_smin').value/100);fd.append('max_height',$('o_smax').value/100)}
- else if(mode==='glass'){url='/api/glass';fd.append('style',$('o_gstyle').value);fd.append('reflect',$('o_gr').value);fd.append('glow',$('o_gg').value);fd.append('bloom',$('o_gb').value);fd.append('env',$('o_genv').value)}
- else if(mode==='texture'){url='/api/apply_texture';if(oquad.length==4)fd.append('quad',JSON.stringify(oquad));else if($('o_persp').checked)fd.append('perspective',1);if($('o_tint').checked){fd.append('tint',$('o_tintc').value);fd.append('tint_strength',$('o_ts').value)}const f=$('o_texfile').files[0];if(curMat)fd.append('material_id',curMat);else{if(!f){alert('Pick a library material or choose a texture image first.');return}fd.append('texture',f)}fd.append('mode',$('o_texmode').value);fd.append('keep_shading',$('o_ks').value)}
+ else if(mode==='glass'){url='/api/glass';fd.append('style',$('o_gstyle').value);fd.append('reflect',$('o_gr').value);fd.append('glow',$('o_gg').value);fd.append('bloom',$('o_gb').value);fd.append('env',$('o_genv').value);fd.append('room',$('o_groom').checked?1:0)}
+ else if(mode==='texture'){url='/api/apply_texture';if(oquad.length==4)fd.append('quad',JSON.stringify(oquad));else if($('o_persp').checked)fd.append('perspective',1);fd.append('feather',$('o_fe').value);fd.append('edge_shadow',$('o_es').value);if($('o_tint').checked){fd.append('tint',$('o_tintc').value);fd.append('tint_strength',$('o_ts').value)}const f=$('o_texfile').files[0];if(curMat)fd.append('material_id',curMat);else{if(!f){alert('Pick a library material or choose a texture image first.');return}fd.append('texture',f)}fd.append('mode',$('o_texmode').value);fd.append('keep_shading',$('o_ks').value)}
  else if(mode==='text'){url='/api/add_text';if(!$('o_text').value.trim()){alert('Type the text first.');return}fd.append('text',$('o_text').value);fd.append('font',$('o_font').value);fd.append('style',$('o_tstyle').value);fd.append('color',$('o_tcol').value)}
  else{fd.append('obj',$('o_obj').value);fd.append('style',$('o_style').value);fd.append('color',$('o_usecol').checked?$('o_col').value:'');fd.append('extra',$('o_extra').value);fd.append('variations',$('o_var').value);fd.append('strength',$('o_str').value)}
  $('o_go').disabled=true;$('out2').innerHTML='';$('out2h').hidden=false;
@@ -244,14 +252,14 @@ function delSetup(){const n=$('setups').value;if(!n)return;const S=JSON.parse(lo
 setupList();favBar();
 $('cs').oninput=e=>$('csv').textContent=e.target.value;
 $('file').onchange=()=>{if($('file').files[0])loadBg($('file').files[0]);sourceId="";refId=false;const f=$('file').files[0];if(f)$('input').innerHTML=`<figure class=in><img src="${URL.createObjectURL(f)}"><figcaption><b>Input</b></figcaption></figure>`};
-async function run(seedOverride,promptOverride,presetsOverride,draft){
+async function run(seedOverride,promptOverride,presetsOverride,draft,extra){
  const fd=new FormData();const f=$('file').files[0];
  if(f&&!sourceId)fd.append('image',f);else if(sourceId)fd.append('source_id',sourceId);else return alert('Choose an input image first');
  fd.append('prompt',promptOverride??$('prompt').value);fd.append('negative',$('neg').value);
  fd.append('presets',presetsOverride??[...document.querySelectorAll('#presets input:checked')].map(i=>i.value).join(','));
  fd.append('per_preset',draft?1:$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());fd.append('combos',[...document.querySelectorAll('#combos input:checked')].map(i=>i.value).join(','));fd.append('upscale',!draft&&$('upscale').checked?1:0);fd.append('autocrop',$('autocrop').checked?1:0);
  const rf=$('ref').files[0];if(rf&&!refId)fd.append('reference',rf);fd.append('use_ref',rf&&$('useref').checked?1:0);fd.append('ref_scale',$('rs').value);fd.append('steps',draft?Math.max(12,Math.round($('steps').value/2)):$('steps').value);
- fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);fd.append('tune',draft?1:$('tune').value);
+ fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);fd.append('tune',draft?1:$('tune').value);if(extra)Object.entries(extra).forEach(([k,v])=>fd.append(k,v));
  await addRegions(fd);$('go').disabled=true;$('out').innerHTML='';$('maps').innerHTML='';
  try{const r=await fetch('/api/generate',{method:'POST',body:fd});if(!r.ok)throw new Error(await r.text());
   const d=await r.json();sourceId=d.source_id;if($('ref').files[0])refId=true;await track(d.job_id)}
@@ -275,6 +283,7 @@ async function track(id,tgt='out'){curJob=id;tagJob(id);$('prog').hidden=false;$
   if(['done','error','cancelled'].includes(j.status)){
    $('status').textContent=j.status==='done'?`${j.options.length} options ready. Pick one, then "Refine" to keep its composition and change the prompt.`:j.status==='cancelled'?'Cancelled.':'Error: '+j.error;
    $('pcancel').disabled=true;if(j.status==='error')$('pbar').style.background='#c0392b';else $('pbar').style.background='';
+   if(j.review){const u=location.origin+j.review;$('status').textContent+=' Client link ready: '+u;loadReviews()}
    loadHist();return}
   await new Promise(r=>setTimeout(r,600))}}
 let HIST=[];async function loadHist(){HIST=await (await fetch('/api/history')).json();
@@ -376,7 +385,7 @@ function projUI(){$('proj').innerHTML='<option value="">All renders</option>'+PR
 // ---------- client review link ----------
 async function share(list,input,title){const fd=new FormData();fd.append('options',JSON.stringify(list));fd.append('input_url',input||'');fd.append('title',title||'Facade concepts');
  const r=await fetch('/api/review/',{method:'POST',body:fd});const d=await r.json();if(!r.ok)return alert(d.detail||'Could not create the link');
- const u=location.origin+d.url;try{await navigator.clipboard.writeText(u)}catch(e){}openModal(`<div class=top><b>Client review link</b><button class=sec onclick="closeModal()">Close</button></div><p style="max-width:480px;font-size:13px;color:#9aa0ac">Anyone with this link can view these images, vote and comment. It works without your password. Link copied if your browser allows it.</p><input type=text readonly value="${u}" onclick="this.select()" style="width:min(480px,86vw)"><p><a class=sec style="color:#e0a458" href="${d.url}" target=_blank>Open it</a></p>`)}
+ const u=location.origin+d.url;try{await navigator.clipboard.writeText(u)}catch(e){}loadReviews();openModal(`<div class=top><b>Client review link</b><button class=sec onclick="closeModal()">Close</button></div><p style="max-width:480px;font-size:13px;color:#9aa0ac">Anyone with this link can view these images, vote and comment. It works without your password. Link copied if your browser allows it.</p><input type=text readonly value="${u}" onclick="this.select()" style="width:min(480px,86vw)"><p><a class=sec style="color:#e0a458" href="${d.url}" target=_blank>Open it</a></p>`)}
 function shareOne(u){const o=REG[u];if(!o)return;share([{url:u,label:o.label}],o.inp,o.label)}
 function shareFavs(){const f=Object.values(FAVS);if(!f.length)return;share(f.map(o=>({url:o.url,label:o.label})),(REG[f[0].url]||{}).inp,'Favourite concepts')}
 
@@ -389,6 +398,25 @@ function importPack_(file){const fr=new FileReader();fr.onload=()=>{try{const d=
   localStorage.setItem('setups',JSON.stringify(S));setupList();$('status').textContent=n+' look(s) imported. Pick them from "Saved setups".'}catch(e){alert('That is not a look pack file.')}};fr.readAsText(file)}
 
 loadProjects();
+// ---------- auto sets, starter library, deck, client links ----------
+async function installStarter(){const r=await fetch('/api/library/starter',{method:'POST'});const d=await r.json();$('status').textContent=d.added.length+' starter objects installed (Plants, People, Cars). Use them in Scatter.';loadLib()}
+function autoSet(){const cs=Object.keys(window.COMBOS||{}),ps=['dusk','day','golden','night','overcast'];if(!cs.length)return;
+ const pairs=ps.map((p,i)=>p+':'+cs[i%cs.length]).join(',');run(undefined,undefined,undefined,false,{pairs,auto_review:1,review_title:($('proj').value||'Facade concepts')})}
+async function deckFavs(){const f=Object.values(FAVS);if(!f.length)return;const fd=new FormData();fd.append('urls',JSON.stringify(f.map(o=>o.url)));fd.append('title',curProj||'Facade concepts');
+ const r=await fetch('/api/deck',{method:'POST',body:fd});if(!r.ok)return alert((await r.json()).detail||'Could not build the deck');
+ const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='concept_deck.pdf';a.click()}
+async function loadReviews(){const l=await (await fetch('/api/reviews')).json();if(!l.length){$('reviews').innerHTML='<span style="color:#9aa0ac">No links yet. Use Share on a result.</span>';return}
+ $('reviews').innerHTML=l.map(r=>`<div class=h style="flex:none;display:block;margin:0 0 8px;font-size:13px;color:#e8e8ea"><b>${escH(r.title)}</b> · v${r.versions} · ${r.options} option(s) · ${r.comments} comment(s) · ${Object.keys(r.votes).length} vote(s)
+ <button class=sec onclick="copyLink('${r.url}')">Copy link</button><button class=sec onclick="window.open('${r.url}')">Open</button><button class=sec onclick="newVersion('${r.token}')" title="Publish your current favourites as a new version on this same link">New version from favourites</button><button class=sec onclick="revoke('${r.token}')">Revoke</button>
+ ${r.requests.map(q=>`<div style="margin:6px 0;padding:6px 8px;background:#3a2d12;border-radius:8px">Change request from <b>${escH(q.name)}</b>: “${escH(q.text)}” <button class=sec onclick="useRequest(${JSON.stringify(q.text).replace(/"/g,'&quot;')})">Use as prompt</button><button class=sec onclick="resolveReq('${r.token}',${q.index})">Mark done</button></div>`).join('')}</div>`).join('')}
+async function copyLink(u){const full=location.origin+u;try{await navigator.clipboard.writeText(full);$('status').textContent='Link copied: '+full}catch(e){prompt('Copy this link:',full)}}
+async function revoke(t){if(!confirm('Revoke this link? The client will no longer be able to open it.'))return;await fetch('/api/reviews/'+t,{method:'DELETE'});loadReviews()}
+async function resolveReq(t,i){const fd=new FormData();fd.append('index',i);await fetch(`/api/reviews/${t}/resolve`,{method:'POST',body:fd});loadReviews()}
+function useRequest(txt){$('prompt').value=($('prompt').value?$('prompt').value+', ':'')+txt;window.scrollTo(0,0);$('status').textContent='The client request was added to your prompt. Adjust it, press Generate, mark your favourites, then publish a new version on the link.'}
+async function newVersion(t){const f=Object.values(FAVS);if(!f.length)return alert('Mark the new results as favourites (the star) first.');const note=prompt('Note for the client about this version (optional):','')||'';
+ const fd=new FormData();fd.append('options',JSON.stringify(f.map(o=>({url:o.url,label:o.label}))));fd.append('note',note);const r=await fetch(`/api/reviews/${t}/version`,{method:'POST',body:fd});if(!r.ok)return alert((await r.json()).detail||'Failed');$('status').textContent='New version published on the same link.';loadReviews()}
+loadReviews();
+
 // ---------- ease of use ----------
 function setAdv(on){document.body.classList.toggle('adv-off',!on);localStorage.setItem('adv',on?1:0);$('advtog').checked=on}
 setAdv(localStorage.getItem('adv')==='1');if(localStorage.getItem('hide3')&&$('steps3'))$('steps3').remove();

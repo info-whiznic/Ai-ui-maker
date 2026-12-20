@@ -63,6 +63,18 @@ with **Stable Diffusion + ControlNet** (canny edges and/or depth keep the geomet
 - **Look packs.** *Export* / *Import* next to Saved setups share your setups as a JSON file.
 - **Fixes found while testing.** Changing the input photo no longer silently drops the reference photo; chained edits with *Upscale 2×* no longer double the image forever (edits stop upscaling past 2600 px); auto sky detection now stops at outlines, so pale skies no longer merge into white walls.
 
+### Fourth round: depth lighting, rooms, starter set, auto looks, revisions, decks
+
+![depth lighting, night with room glow, starter people and tree](examples/depth_room_starter.png)
+
+- **Depth lighting.** *Depth lighting* mode estimates depth with the DPT model (real run on CPU: ~20 s for a 450 px image) and shades each face by its angle to the sun, plus slight darkening of creases. The effect is subtle on flat SketchUp faces and stronger on recesses and fins. The sky is left alone. The result depends on the depth model, which can misjudge glass and thin fins.
+- **Room behind the windows.** *Hint of a room behind each window* gives every selected pane a lit ceiling, back wall, darker floor and a lamp, each different. It is a painted hint, not a modelled interior, and only as good as your glass selection (leaky selections glow the walls too).
+- **Edge blending.** *Edge softness* feathers the border of a pasted material; *Edge contact shadow* darkens a thin band just inside it so it does not look cut out.
+- **Starter set.** *Install starter set* adds 11 stylised trees, plants, people and cars that the app draws itself (no third-party images, no licence issues). They are simple shapes for massing and early concepts; import real photo packs for final images.
+- **Auto: 5 looks + client link.** One click renders 5 different palette and lighting combinations with your settings, ranks them by match score and publishes the best on a client review link (the client never sees scores). Under the hood this is the new `pairs` and `auto_review` options of `/api/generate`.
+- **Revision rounds.** Clients can tick *change request* on a comment. You see open requests under *Client links*, use one as a prompt, render, star the new results and publish them as a **new version on the same link** (older versions stay viewable by the client; open requests are marked done).
+- **Presentation deck.** *Download deck (PDF)* turns your starred renders into a multi-page PDF: cover, one page per option (render, model, palette, materials, scores), and a summary page.
+
 ## Run
 ```bash
 pip install -r requirements.txt

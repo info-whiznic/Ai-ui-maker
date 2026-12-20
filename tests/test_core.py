@@ -533,3 +533,94 @@ def test_chained_edits_do_not_upscale_without_limit(client, render):
     huge = Image.new("L", (9000, 10), 0); huge.save(os.path.join("outputs", "hugetest.png"))
     assert client.post("/api/sky_mask", data={"source": "hugetest.png"}).status_code == 400
     os.remove(os.path.join("outputs", "bigtest.png")); os.remove(os.path.join("outputs", "hugetest.png"))
+
+
+# ---------- depth lighting, room glow, edge blend, starter set, auto sets, review versions, deck ----------
+def test_relight_brightens_faces_turned_to_the_sun():
+    from app import relight
+    W = 240; im = Image.new("RGB", (W, 200), (150, 150, 150))
+    ramp = np.tile(np.linspace(40, 200, W, dtype=np.float32), (200, 1))          # depth rises to the right: surface faces left
+    depth = Image.fromarray(ramp.astype(np.uint8))
+    from_left = np.array(relight.relight(im, depth, -60, 30, 1.0, ao=0)).astype(int)
+    from_right = np.array(relight.relight(im, depth, 60, 30, 1.0, ao=0)).astype(int)
+    assert from_left[100, 120].sum() > from_right[100, 120].sum() + 30            # a surface tilted toward the left is lit from the left
+    flat = np.array(relight.relight(im, Image.new("L", im.size, 100), 40, 45, 1.0, ao=0)).astype(int)
+    assert abs(flat[100, 120] - flat[10, 10]).max() < 3                           # flat depth -> uniform lighting
+    sky = Image.new("L", im.size, 255)
+    assert (np.array(relight.relight(im, depth, 60, 30, 1.0, sky_mask=sky)) == np.array(im)).all()   # sky untouched
+
+
+def test_room_glow_makes_each_pane_vary_and_stay_warm():
+    from app import glass
+    im = Image.new("RGB", (240, 240), (80, 80, 85)); m = Image.new("L", im.size, 0)
+    ImageDraw.Draw(m).rectangle((30, 40, 100, 200), fill=255); ImageDraw.Draw(m).rectangle((140, 40, 210, 200), fill=255)
+    flat = np.array(glass.glass_effect(im, m, "night", 0.0, 1.0, 0.0)).astype(int)
+    room = np.array(glass.glass_effect(im, m, "night", 0.0, 1.0, 0.0, room=True)).astype(int)
+    pane = room[40:200, 30:100]; assert pane[..., 0].mean() > pane[..., 2].mean() + 30
+    assert pane[..., 0].std() > flat[40:200, 30:100][..., 0].std() + 5            # interior has structure (ceiling/floor/lamp)
+    assert tuple(room[10, 10]) == (80, 80, 85)
+
+
+def test_edge_blend_feathers_and_adds_contact_shadow():
+    from app import edges
+    before = Image.new("RGB", (120, 120), (200, 200, 200)); after = before.copy(); ImageDraw.Draw(after).rectangle((30, 30, 90, 90), fill=(180, 100, 60))
+    m = Image.new("L", before.size, 0); ImageDraw.Draw(m).rectangle((30, 30, 90, 90), fill=255)
+    hard = np.array(edges.edge_blend(before, after, m, 0, 0)).astype(int); soft = np.array(edges.edge_blend(before, after, m, 6, 0)).astype(int)
+    assert abs(hard[60, 31] - np.array([180, 100, 60])).sum() < 6 and abs(soft[60, 31] - np.array([180, 100, 60])).sum() > 40      # soft edge: border pixel fades toward the original
+    occ = np.array(edges.edge_blend(before, after, m, 2, 1.0)).astype(int)
+    assert occ[60, 33].sum() < soft[60, 33].sum() - 10 and abs(occ[60, 60] - np.array([180, 100, 60])).sum() < 6                       # darker at the border only
+
+
+def test_starter_set_and_endpoints(client, render):
+    from app import starter
+    S = starter.starter_set(); assert len(S) >= 10 and {c for _, c, _ in S} == {"Plants", "People", "Cars"}
+    assert all(im.mode == "RGBA" and np.array(im)[..., 3].max() == 255 for _, _, im in S)
+    ids = client.post("/api/library/starter").json()["added"]; assert "tree-round" in ids
+    src = render["options"][0]["url"]; band = Image.new("L", (200, 200), 0); ImageDraw.Draw(band).rectangle((10, 120, 190, 190), fill=255)
+    r = client.post("/api/scatter", data={"source": src, "library_id": "person-dark", "count": "4", "seed": "2"}, files={"mask": ("m.png", _png(band), "image/png")})
+    assert _wait(client, r.json()["job_id"])["status"] == "done"
+    for i in ids:
+        client.delete(f"/api/library/{i}")
+    m = Image.new("L", (200, 200), 0); ImageDraw.Draw(m).rectangle((30, 60, 150, 150), fill=255)
+    r = client.post("/api/apply_texture", data={"source": src, "material_id": "brick_red", "feather": "8", "edge_shadow": "0.8"}, files={"mask": ("m.png", _png(m), "image/png")})
+    assert _wait(client, r.json()["job_id"])["status"] == "done"
+    r = client.post("/api/relight", data={"source": src, "azimuth": "40"}); assert _wait(client, r.json()["job_id"], 60)["status"] == "done"
+    r = client.post("/api/glass", data={"source": src, "style": "night", "glow": "0.9", "room": "1"}, files={"mask": ("m.png", _png(m), "image/png")})
+    assert _wait(client, r.json()["job_id"])["status"] == "done"
+
+
+def test_auto_option_set_with_pairs_creates_ranked_review_link(client):
+    r = client.post("/api/generate", files={"image": ("m.png", _png(_model_img()), "image/png")},
+                    data={"pairs": "dusk:beige_black,day:white_charcoal,golden:sage_cream", "auto_review": "1", "review_title": "Five looks", "upscale": "0"})
+    j = _wait(client, r.json()["job_id"])
+    assert j["status"] == "done" and len(j["options"]) == 3
+    assert {o["combo"] for o in j["options"]} == {"beige_black", "white_charcoal", "sage_cream"}      # explicit pairs, not 3x3
+    tok = j["review"].split("/")[-1]; d = client.get(f"/api/review/{tok}").json()
+    assert d["title"] == "Five looks" and len(d["options"]) == 3 and "scores" not in str(d)           # clients never see scores
+
+
+def test_review_versions_change_requests_and_owner_controls(client, render, monkeypatch):
+    import app.main as M
+    src = render["options"][0]["url"]; src2 = render["options"][1]["url"]
+    tok = client.post("/api/review/", data={"options": f'[{{"url":"{src}","label":"A"}}]', "title": "R"}).json()["token"]
+    monkeypatch.setattr(M, "APP_PASSWORD", "secret")
+    assert client.post(f"/api/review/{tok}/comment", data={"text": "Make the walls warmer", "kind": "change", "option": 0}).status_code == 200
+    assert client.get("/api/reviews").status_code == 401                                                     # owner list is locked
+    assert client.post(f"/api/reviews/{tok}/version", data={"options": "[]"}).status_code == 401
+    monkeypatch.setattr(M, "APP_PASSWORD", "")
+    mine = [x for x in client.get("/api/reviews").json() if x["token"] == tok][0]
+    assert len(mine["requests"]) == 1 and mine["requests"][0]["text"] == "Make the walls warmer" and mine["versions"] == 1
+    assert client.post(f"/api/reviews/{tok}/version", data={"options": f'[{{"url":"{src2}","label":"B"}}]', "note": "Warmer walls"}).json()["versions"] == 2
+    now = client.get(f"/api/review/{tok}").json(); old = client.get(f"/api/review/{tok}?v=0").json()
+    assert now["version"] == 1 and now["note"] == "Warmer walls" and now["options"][0]["label"] == "B" and old["options"][0]["label"] == "A"
+    assert client.get(now["options"][0]["url"]).status_code == 200 and client.get(old["options"][0]["url"]).status_code == 200
+    assert [x for x in client.get("/api/reviews").json() if x["token"] == tok][0]["requests"] == []             # new version answered it
+    client.delete(f"/api/reviews/{tok}"); assert client.get(f"/api/review/{tok}").status_code == 404
+
+
+def test_multi_page_deck_pdf(client, render):
+    urls = json.dumps([o["url"] for o in render["options"]]) if (json := __import__("json")) else ""
+    r = client.post("/api/deck", data={"urls": urls, "title": "Moliya"})
+    assert r.status_code == 200 and r.content[:4] == b"%PDF" and r.content.count(b"/Type /Page") >= len(render["options"]) + 2
+    assert client.post("/api/deck", data={"urls": "[]"}).status_code == 400
+    assert client.post("/api/deck", data={"urls": '["/outputs/nothing.png"]'}).status_code == 404
