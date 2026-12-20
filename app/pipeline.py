@@ -14,6 +14,7 @@ ENGINES = {
         "depth": os.getenv("DEPTH_MODEL", "lllyasviel/control_v11f1p_sd15_depth"),
         "size": 768, "steps": 28, "guidance": 7.5,
         "ip_sub": "models", "ip_weight": os.getenv("IP_WEIGHT_SD15", "ip-adapter-plus_sd15.bin"),
+        "inpaint": os.getenv("INPAINT_SD15", "stable-diffusion-v1-5/stable-diffusion-inpainting"), "inpaint_size": 512,
     },
     "sdxl": {
         "label": "SDXL (better realism, 12GB+ VRAM)",
@@ -23,6 +24,7 @@ ENGINES = {
         "vae": os.getenv("SDXL_VAE", "madebyollin/sdxl-vae-fp16-fix"),
         "size": 1024, "steps": 30, "guidance": 6.0,
         "ip_sub": "sdxl_models", "ip_weight": os.getenv("IP_WEIGHT_SDXL", "ip-adapter-plus_sdxl_vit-h.bin"),
+        "inpaint": os.getenv("INPAINT_SDXL", "diffusers/stable-diffusion-xl-1.0-inpainting-0.1"), "inpaint_size": 1024,
     },
 }
 
@@ -208,3 +210,79 @@ def upscale(img: Image.Image, tile=256, pad=16) -> Image.Image:
             cw, ch = min(tile, W - x) * sc, min(tile, H - y) * sc
             out.paste(t.crop((cx, cy, cx + cw, cy + ch)), (x * sc, y * sc))
     return out
+
+
+_inp = {}
+
+
+def _get_inpaint_pipe(engine):
+    if engine in _inp:
+        return _inp[engine]
+    import torch
+    from diffusers import AutoPipelineForInpainting
+    cuda = torch.cuda.is_available()
+    dtype = torch.float16 if cuda else torch.float32
+    kw = {"torch_dtype": dtype}
+    if engine == "sdxl":
+        kw["variant"] = "fp16" if cuda else None
+    pipe = AutoPipelineForInpainting.from_pretrained(ENGINES[engine]["inpaint"], **{k: v for k, v in kw.items() if v is not None})
+    if hasattr(pipe, "safety_checker"):
+        pipe.safety_checker = None
+    if cuda:
+        pipe.enable_model_cpu_offload()
+    _inp.clear(); _pipes.clear()   # one big model in memory at a time
+    _inp[engine] = pipe
+    return pipe
+
+
+def inpaint(img: Image.Image, mask: Image.Image, prompt: str, negative: str, engine="sd15", steps=None,
+            guidance=None, strength=0.99, seeds=(0,), progress=None, label="object"):
+    """Redraw only the masked area ('inpaint masked only'): crop around the mask with context, run the
+    inpainting model at its native size so small objects get full detail, then blend back with a soft edge."""
+    from PIL import ImageDraw
+    progress = progress or (lambda n: None)
+    cfg = ENGINES[engine]
+    steps = steps or cfg["steps"]
+    guidance = guidance or cfg["guidance"]
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    mask = mask.convert("L").resize(img.size, Image.LANCZOS)
+    box = mask.point(lambda v: 255 if v > 127 else 0).getbbox()
+    if not box:
+        raise ValueError("Paint the area where the object should go first.")
+    W, H = img.size
+    x0, y0, x1, y1 = box
+    side = max(x1 - x0, y1 - y0)
+    ctx = max(int(side * 1.6), 320)                       # context around the object so it matches the scene
+    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+    bw, bh = min(ctx, W), min(ctx, H)
+    l = min(max(cx - bw // 2, 0), W - bw); t = min(max(cy - bh // 2, 0), H - bh)
+    cbox = (l, t, l + bw, t + bh)
+    crop, mcrop = img.crop(cbox), mask.crop(cbox)
+    tgt = cfg["inpaint_size"]
+    sc = tgt / max(bw, bh)
+    rw, rh = max(64, int(bw * sc) // 8 * 8), max(64, int(bh * sc) // 8 * 8)
+    crop_r = crop.resize((rw, rh), Image.LANCZOS)
+    mask_r = mcrop.resize((rw, rh), Image.LANCZOS).filter(ImageFilter.GaussianBlur(2))
+    soft = mcrop.filter(ImageFilter.GaussianBlur(max(2, side // 40)))   # feathered blend-back mask
+    results = []
+    if MOCK:
+        for i, sd in enumerate(seeds):
+            for _ in range(4):
+                time.sleep(0.1); progress(steps / 4)
+            out = img.copy(); d = ImageDraw.Draw(out)
+            hue = [(224, 164, 88), (76, 175, 120), (90, 150, 230), (200, 90, 120)][i % 4]
+            d.ellipse(box, fill=hue, outline=(255, 255, 255), width=3)
+            d.text((x0 + 6, y0 + 6), label[:18], fill=(0, 0, 0))
+            results.append(out)
+        return results
+    import torch
+    pipe = _get_inpaint_pipe(engine)
+    for sd in seeds:
+        r = pipe(prompt=prompt, negative_prompt=negative, image=crop_r, mask_image=mask_r, width=rw, height=rh,
+                 num_inference_steps=steps, guidance_scale=guidance, strength=float(strength),
+                 generator=torch.Generator("cpu").manual_seed(int(sd)),
+                 callback_on_step_end=lambda _p, _i, _t, kw: (progress(1), kw)[1]).images[0]
+        patch = r.resize((bw, bh), Image.LANCZOS)
+        out = img.copy(); out.paste(patch, (l, t), soft)
+        results.append(out)
+    return results

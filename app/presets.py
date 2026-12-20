@@ -168,3 +168,47 @@ def merge_custom(combo: dict, user: dict) -> dict:
             out[k] = v
     out["extras"] = user.get("extras", [])
     return out
+
+
+# ---------- Objects (added with inpainting into a painted area) ----------
+OBJECTS = {
+    "swing": {"label": "Hanging swing", "styles": {
+        "Round cane egg swing": "a round woven cane hanging egg swing chair with a soft cushion, hanging from a chain",
+        "Wooden jhula bench": "a traditional wooden jhula bench swing hanging on chains with cushions",
+        "Modern metal ring swing": "a modern black metal ring hanging swing chair with a white cushion"}},
+    "seating": {"label": "Balcony seating", "styles": {
+        "Two lounge chairs + side table": "two modern outdoor lounge chairs with a small round side table",
+        "Compact sofa set": "a compact outdoor sofa with cushions and a coffee table",
+        "Wicker chairs": "two wicker armchairs with cushions"}},
+    "planters": {"label": "Plants & planters", "styles": {
+        "Tall potted plants": "tall green potted plants in modern planters",
+        "Hanging creeper planter": "a planter box with lush hanging green creepers",
+        "Flowering plants": "colourful flowering plants in pots"}},
+    "table": {"label": "Table & chairs", "styles": {
+        "Bistro set": "a small round bistro table with two chairs",
+        "Dining set": "an outdoor dining table with four chairs"}},
+    "lighting": {"label": "Lights", "styles": {
+        "Hanging lanterns": "warm glowing hanging lanterns",
+        "String lights": "warm string lights",
+        "Floor lamp": "a modern outdoor floor lamp with warm light"}},
+    "decor": {"label": "Decor", "styles": {
+        "Large decorative vase": "a large decorative ceramic vase",
+        "Abstract sculpture": "a modern abstract sculpture",
+        "Wall art panel": "a decorative wall art panel"}},
+    "car": {"label": "Car (street / porch)", "styles": {
+        "White SUV": "a modern white SUV car", "Black sedan": "a black sedan car", "Silver hatchback": "a silver hatchback car"}},
+    "custom": {"label": "Custom (describe it)", "styles": {"As described below": ""}},
+}
+
+OBJECT_NEGATIVE = ("empty space, nothing, blank, distorted, deformed, blurry, floating, cartoon, sketch, extra limbs, text, watermark, "
+                   "mismatched lighting, low quality, duplicate objects")
+
+
+def object_prompt(obj: str, style: str, color: str = "", extra: str = "") -> str:
+    o = OBJECTS.get(obj, OBJECTS["custom"])
+    phrase = o["styles"].get(style) or next(iter(o["styles"].values()), "")
+    if color:
+        phrase = f"{color_name(color)} coloured {phrase}" if phrase else color_name(color)
+    parts = [phrase, extra.strip()]
+    base = ", ".join(p for p in parts if p)
+    return f"a photo of {base}, clearly visible, realistic, matching the scene lighting, high detail"

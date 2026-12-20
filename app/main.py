@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
 from . import pipeline, scoring
-from .presets import BASE, COMBOS, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
+from .presets import BASE, COMBOS, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "outputs"
@@ -29,6 +29,7 @@ def index():
 def config():
     return {"mock": pipeline.MOCK, "default_engine": os.getenv("DEFAULT_ENGINE", "sdxl"), "base": BASE, "negative": NEGATIVE,
             "engines": {k: {"label": v["label"], "steps": v["steps"], "guidance": v["guidance"]} for k, v in pipeline.ENGINES.items()},
+            "objects": {k: {"label": v["label"], "styles": list(v["styles"])} for k, v in OBJECTS.items()},
             "combos": {k: {"label": v["label"], "swatch": v["swatch"]} for k, v in COMBOS.items()},
             "textures": list(TEXTURES), "extras": EXTRAS,
             "presets": {k: v["label"] for k, v in PRESETS.items()}}
@@ -196,3 +197,72 @@ def job_cancel(job_id: str):
 @app.get("/api/history")
 def history():
     return json.loads(HISTORY.read_text()) if HISTORY.exists() else []
+
+
+@app.post("/api/inpaint")
+async def inpaint_object(
+    source: str = Form(...),               # an image previously produced by this app, e.g. /outputs/abc.png
+    mask: UploadFile = File(...),          # white = where the object goes (any size; resized to the image)
+    obj: str = Form("swing"), style: str = Form(""), color: str = Form(""), extra: str = Form(""),
+    variations: int = Form(1), seed: int = Form(-1), strength: float = Form(0.99),
+    engine: str = Form("sd15"), steps: int = Form(0), guidance: float = Form(0),
+    upscale: int = Form(0),
+):
+    name = Path(source).name                                   # no path traversal: only files in outputs/
+    if not (OUT / name).is_file() or not name.lower().endswith((".png", ".jpg", ".jpeg")):
+        raise HTTPException(400, "Unknown source image")
+    if engine not in pipeline.ENGINES:
+        raise HTTPException(400, "Unknown engine")
+    if obj not in OBJECTS:
+        raise HTTPException(400, "Unknown object")
+    img = Image.open(OUT / name).convert("RGB")
+    mk = Image.open(io.BytesIO(await mask.read())).convert("L")
+    if mk.getextrema()[1] < 16:
+        raise HTTPException(400, "Paint the area where the object should go first.")
+    variations = max(1, min(variations, 4))
+    seeds = [seed + i if seed >= 0 else random.randint(0, 2**31 - 1) for i in range(variations)]
+    prompt = object_prompt(obj, style, color, extra)
+    eff = steps or pipeline.ENGINES[engine]["steps"]
+    label = f"{OBJECTS[obj]['label']}" + (f" · {style}" if style and obj != "custom" else "")
+    job = {"id": uuid.uuid4().hex[:10], "source_id": name, "status": "queued", "done": 0.0,
+           "total": float(variations * eff * max(0.1, min(strength, 1.0))), "options": [], "control_maps": {},
+           "error": None, "cancel": False, "created": time.time(), "started": None, "finished": None,
+           "settings": {"kind": "inpaint", "object": obj, "style": style, "color": color, "extra": extra,
+                        "engine": engine, "source": name},
+           "stage": "Waiting for GPU"}
+    JOBS[job["id"]] = job
+
+    def run():
+        def progress(n):
+            if job["cancel"]:
+                raise InterruptedError("cancelled")
+            job["done"] = min(job["done"] + n, job["total"])
+        try:
+            with GPU_LOCK:
+                if job["cancel"]:
+                    raise InterruptedError("cancelled")
+                job["status"], job["started"], job["stage"] = "running", time.time(), f"Adding {label}"
+                outs = pipeline.inpaint(img, mk, prompt, OBJECT_NEGATIVE, engine, steps, guidance, strength,
+                                        seeds, progress, label)
+                for im, sd in zip(outs, seeds):
+                    if upscale:
+                        job["stage"] = "Upscaling 2x"; im = pipeline.upscale(im)
+                    fn = f"{uuid.uuid4().hex[:10]}_obj_{sd}.png"; im.save(OUT / fn)
+                    job["options"].append({"preset": "inpaint", "kind": "inpaint", "label": label, "seed": sd,
+                                           "url": f"/outputs/{fn}", "prompt": prompt, "structure": None,
+                                           "color": None, "color_detail": [], "swatch": []})
+            job["status"], job["done"], job["stage"] = "done", job["total"], "Finished"
+        except InterruptedError:
+            job["status"], job["stage"] = "cancelled", "Cancelled"
+        except Exception as e:
+            job["status"], job["error"], job["stage"] = "error", f"{type(e).__name__}: {e}", "Failed"
+        job["finished"] = time.time()
+        if job["options"]:
+            with _hist_lock:
+                hist = json.loads(HISTORY.read_text()) if HISTORY.exists() else []
+                hist.insert(0, {"id": job["id"], "source_id": "", "time": job["finished"], "status": job["status"],
+                                "seconds": round(job["finished"] - job["started"], 1), "settings": job["settings"],
+                                "options": job["options"]})
+                HISTORY.write_text(json.dumps(hist[:50]))
+    threading.Thread(target=run, daemon=True).start()
+    return {"job_id": job["id"]}
