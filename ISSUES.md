@@ -1,0 +1,23 @@
+# Known issues (multi-image test round)
+
+Tested on: SketchUp facade, massing sketch, the Moliya reference, 14 example renders, plus edge cases
+(grayscale, RGBA, 40 px, pure white, pure noise). 275 tool-by-image checks: **0 crashes**.
+
+## Found and fixed
+| # | Problem | Cause | Fix |
+|---|---------|-------|-----|
+| 1 | Palm leaf appeared in the sky of other images | the reference's cleanest "sky" window still contained a leaf | sky patch rejects green pixels and shrinks the window until clean |
+| 2 | Pale halo / blue fringe along building edges after a sky swap | anti-aliased edge pixels stayed outside the sky mask | sky mask grown by 2 px |
+| 3 | Reference trees pasted on top of a wide/cropped building | no free space beside the building | foliage step is skipped when there is no room |
+| 4 | Structure score fell 63 → 56 after finishing | glass bars, trees, road blur hid input edges | glass follows the model's own lines; `lock_structure` re-draws lost edges (63.5) |
+| 5 | CLIP cut the prompt at 77 tokens | long preset text | `fit_prompt` + UI warning |
+| 6 | Hallucinated car, merged arch glow, wooden-slat glass | AI render | `remove_region`, `pointed_arch`, `dark_glass`, `glow_outline` |
+
+## Still open
+1. Arch/gate/plate positions in `tools/compose_match_reference.py` are hand-fitted to one input; other models need new coordinates (no auto-detect of arches yet).
+2. `lock_structure` at high strength leaves visible lines (stairs through glass, speckles on the gate); default 0.7 is a compromise.
+3. Real AI render quality is capped on CPU/SD1.5 (structure 63 %, wooden-looking gate, no wet road, no swing). Needs a GPU / SDXL run.
+4. Grade-to-reference tints neutral massing sketches brown/grey; lower `grade` for sketches.
+5. Dark neighbour blocks can be mistaken for sky or building by `auto_sky` on busy skylines.
+6. Not run on real hardware: SketchUp scripts, SDXL, auto-tune, SAM, Docker build.
+7. `/api/match_reference` has no UI control yet.

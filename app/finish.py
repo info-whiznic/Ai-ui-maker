@@ -28,10 +28,20 @@ def building_box(img, sky_mask=None):
     return x0, x1, int(rows.min()) if len(rows) else int(h * .1), int(rows.max()) if len(rows) else int(h * .9)
 
 
-def best_sky_patch(ref, sky_mask=None, frac=(0.45, 0.2)):
+def best_sky_patch(ref, sky_mask=None, frac=None):
+    if frac is None:                       # shrink the window until a clean (no leaves) one exists
+        best_out = None
+        for f in [(0.45, 0.2), (0.3, 0.14), (0.2, 0.1), (0.12, 0.06)]:
+            out = best_sky_patch(ref, sky_mask, f)
+            if best_out is None or out[1] > best_out[1]: best_out = out
+            if out[1] >= 0.97: break
+        return best_out
     """Largest sky-only window of the reference (so it can be stretched to cover a new sky)."""
     sm = sky_mask or segment.auto_sky(ref, 5)[0]
     m = np.array(sm.resize((120, 150))) > 128; best, pos = -1, (0, 0)
+    hsv = cv2.cvtColor(np.array(ref.convert("RGB").resize((120, 150))), cv2.COLOR_RGB2HSV)
+    m = m & ~((hsv[..., 0] > 20) & (hsv[..., 0] < 90) & (hsv[..., 1] > 40))      # leaves and branches are not sky
+    m = cv2.erode(m.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     ww, hh = int(120 * frac[0]), int(150 * frac[1])
     for y in range(0, 150 - hh, 3):
         for x in range(0, 120 - ww, 3):
@@ -68,6 +78,8 @@ def grade_to_reference(img, ref, strength=0.7, sky_img=None, sky_ref=None):
 
 def sky_from_reference(img, ref, relight=0.2):
     sk = segment.auto_sky(img, 5)[0]
+    k = np.array(sk) > 127                                   # grow 2 px so the old pale edge pixels are replaced too
+    sk = Image.fromarray(cv2.dilate(k.astype(np.uint8), np.ones((5, 5), np.uint8)) * 255)
     patch, quality = best_sky_patch(ref)
     return skymod.swap_sky(img, sk, custom=patch, relight=relight), quality
 
@@ -89,6 +101,8 @@ def add_foliage_from_reference(img, ref, side_frac=0.24, strength=1.0, ref_sky=N
     img = img.convert("RGB"); ref = ref.convert("RGB")
     rb = ref_box or building_box(ref, ref_sky); ib = img_box or building_box(img, img_sky)   # give boxes when trees/neighbours confuse detection
     rw, ih = rb[1] - rb[0], ib[1] - ib[0]
+    if ib[0] < img.size[0] * 0.08 and img.size[0] - ib[1] < img.size[0] * 0.08:
+        return img, 0.0                                   # no room beside the building (wide or cropped view): trees would land on it
     s = (ih / max(rw, 1))
     W, H = img.size; RW, RH = ref.size
     ra = np.array(ref)
