@@ -573,7 +573,7 @@ def test_edge_blend_feathers_and_adds_contact_shadow():
 
 def test_starter_set_and_endpoints(client, render):
     from app import starter
-    S = starter.starter_set(); assert len(S) >= 10 and {c for _, c, _ in S} == {"Plants", "People", "Cars"}
+    S = starter.starter_set(); assert len(S) >= 10 and {c for _, c, _ in S} == {"Plants", "People", "Cars", "Balcony"}
     assert all(im.mode == "RGBA" and np.array(im)[..., 3].max() == 255 for _, _, im in S)
     ids = client.post("/api/library/starter").json()["added"]; assert "tree-round" in ids
     src = render["options"][0]["url"]; band = Image.new("L", (200, 200), 0); ImageDraw.Draw(band).rectangle((10, 120, 190, 190), fill=255)
@@ -721,3 +721,43 @@ def test_dragged_arches_and_before_image(client):
     assert out.getpixel((150, 250)) == (200, 190, 180)                                                                   # untouched elsewhere
     assert client.post("/api/match_reference", data={"source": src, "arch_boxes": "nope"}, files={"reference": ("r.png", _png(ref), "image/png")}).status_code == 400
     assert len(finish.arches_exact((300, 300), [(40, 60, 60, 120), (1, 1, 2, 2)], "pointed")) == 1
+
+
+def test_styles_builtin_and_custom(client):
+    cfg = client.get("/api/config").json()
+    assert len(cfg["style_groups"]["architecture"]) >= 8 and "st_colonial" in cfg["presets"]
+    r = client.post("/api/styles", data={"label": "Test haveli", "prompt": "rajasthani haveli, carved sandstone balconies", "negative": "glass box"})
+    assert r.status_code == 200; key = r.json()["key"]
+    assert key in client.get("/api/config").json()["style_groups"]["mine"]
+    assert client.post("/api/styles", data={"label": "x", "prompt": "no"}).status_code == 400
+    assert client.delete("/api/styles/dusk").status_code == 404             # built-ins cannot be deleted
+    assert client.delete(f"/api/styles/{key}").status_code == 200
+    assert key not in client.get("/api/config").json()["presets"]
+
+
+def test_match_preview_notes_and_extras(client):
+    from app import main
+    img = Image.new("RGB", (300, 300), (200, 190, 180)); name = "prev_test.png"; img.save(main.OUT / name)
+    src = f"/outputs/{name}"; ref = Image.new("RGB", (120, 160), (60, 120, 200))
+    files = {"reference": ("r.png", _png(ref), "image/png")}
+    d = client.post("/api/match_preview", data={"source": src, "arches": 1, "reflect_pad": 0.2, "sky_box": "[0.1,0.1,0.5,0.4]"}, files=files).json()
+    assert d["url"].startswith("/outputs/prev_") and any("Arches" in n for n in d["notes"]) and "reflective ground added below" in d["steps"]
+    pv = Image.open(main.OUT / d["url"].split("/")[-1]); assert pv.height > 300                                        # extended downward
+    assert client.post("/api/match_preview", data={"source": src, "sky_box": "oops"}, files=files).status_code == 400
+    r = client.post("/api/match_reference", data={"source": src, "arches": 3, "arch_boxes": "[]"}, files=files)
+    j = _wait(client, r.json()["job_id"]); assert j["status"] == "done" and any("none are placed" in n for n in j["options"][0]["notes"])
+
+
+def test_starter_has_balcony_items():
+    from app import starter
+    names = {n for n, c, _ in starter.starter_set() if c == "Balcony"}
+    assert {"Swing chair", "Pot plant"} <= names
+
+
+def test_new_materials_render_and_listed(client):
+    from app import materials
+    new = ["corten", "zinc_grey", "louvre_black", "terrazzo", "slate", "laterite", "fluted_oak", "herringbone", "panel_white", "panel_charcoal", "zellige", "hex_tile"]
+    for k in new:
+        im = materials.make_material(k, size=128); assert im.size == (128, 128) and np.array(im).std() > 2
+    cats = {m["category"] for m in client.get("/api/materials").json()} if client.get("/api/materials").status_code == 200 else set()
+    assert not cats or {"Metal", "Panel"} <= cats

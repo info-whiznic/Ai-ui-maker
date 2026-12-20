@@ -26,3 +26,8 @@ Tested on: SketchUp facade, massing sketch, the Moliya reference, 14 example ren
 - Sky detection and sky swap worked first time (31 % sky, dusk swap clean).
 - **Auto arch detection gave confident wrong boxes** (brick strips and pilasters fit the outline). Rejected heuristics: coverage, band density. Fix: manual fallback - draw a rough box over each opening, choose "my boxes -> round/pointed arches" (`finish.arches_from_boxes`). Click-select leaks on soft-shaded recesses (tol 12 -> 1.3 %), so boxes are the reliable path.
 - Detector now also knows round arches (`kind=round`), tried only if no pointed row is found.
+
+## Round 4 (items 2-10)
+- Arch detection now requires the inside of an opening to differ from the wall around it, and caps opening height at 1/3 of the picture. On the brick apartment image it now returns nothing instead of wrong boxes; its round arches are still not found automatically (use the Arches tool). SketchUp: 3 of 5, AI render: 3 of 5.
+- Gate auto-detection was tried and dropped: vertical-bar density finds the right height but the wrong width, so it is not shipped.
+- Added: reflective ground strip, balcony starter objects (swing chair, pot plants), recipes, live preview, sky picker, plain-language notes on every step, a guided tour, 10 architecture styles + "my styles", 12 new materials.

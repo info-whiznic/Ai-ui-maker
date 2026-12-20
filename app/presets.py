@@ -59,6 +59,43 @@ COLOR_NAMES = {
     "#d4a017": "mustard yellow", "#c9a66b": "champagne gold", "#d98880": "dusty pink",
 }
 
+# Architecture styles: they REPLACE the default Indian-facade base text (key "base") so the style is not fought by it.
+_GEN = "photorealistic architectural exterior render, front elevation, 8k, ultra detailed, vray, sharp focus"
+STYLES = {
+    "st_minimal": {"label": "Style · Modern minimalist", "base": _GEN,
+        "prompt": "modern minimalist house, clean white and light-grey volumes, flat roof, large frameless glass, thin black steel frames, no ornament, simple landscaping",
+        "negative": "ornate, decorative arches, clutter, columns"},
+    "st_colonial": {"label": "Style · Classic colonial", "base": _GEN,
+        "prompt": "classic colonial house, symmetrical facade, white columns, pitched tiled roof, shuttered windows, cornices, cream plaster, formal garden",
+        "negative": "flat roof, modern minimalist, glass box"},
+    "st_mediterranean": {"label": "Style · Mediterranean", "base": _GEN,
+        "prompt": "mediterranean villa, warm white stucco walls, terracotta barrel-tile roof, arched openings, wrought iron balconies, bougainvillea, olive trees",
+        "negative": "flat concrete, brutalist, snow"},
+    "st_brutalist": {"label": "Style · Brutalist concrete", "base": _GEN,
+        "prompt": "brutalist building, raw board-formed concrete, massive blocky volumes, deep recessed windows, strong shadows, minimal planting",
+        "negative": "ornate, pastel colours, plaster, pitched roof"},
+    "st_tropical": {"label": "Style · Tropical modern", "base": _GEN,
+        "prompt": "tropical modern house, timber slat screens, deep overhanging roof, natural stone, lush palms and ferns, open verandah, warm wood tones",
+        "negative": "snow, bare concrete, cold colours"},
+    "st_scandi": {"label": "Style · Scandinavian", "base": _GEN,
+        "prompt": "scandinavian house, light timber cladding, steep gable roof, white trim, large windows, birch trees, soft overcast light",
+        "negative": "ornate, bright saturated colours, palm trees"},
+    "st_industrial": {"label": "Style · Industrial loft", "base": _GEN,
+        "prompt": "industrial style building, exposed red brick, black steel frame windows, corrugated metal, exposed concrete, warm lights inside",
+        "negative": "pastel, ornate, pitched tile roof"},
+    "st_deco": {"label": "Style · Art deco", "base": _GEN,
+        "prompt": "art deco building, stepped vertical fins, geometric patterns, gold trim lines, symmetrical facade, cream and brown stone, tall narrow windows",
+        "negative": "rustic, wood cladding, flat plain wall"},
+    "st_luxury": {"label": "Style · Luxury neoclassical", "base": _GEN,
+        "prompt": "luxury neoclassical mansion, ornate cornices, fluted columns, marble cladding, balustrade balconies, grand entrance, symmetrical, formal lighting",
+        "negative": "minimalist, plain box, industrial"},
+    "st_contemporary": {"label": "Style · Contemporary mixed materials", "base": _GEN,
+        "prompt": "contemporary house, mixed materials, stone cladding, timber panels, white render, cantilevered balcony, glass railing, black window frames, feature lighting",
+        "negative": "ornate, traditional pitched tile roof"},
+}
+PRESETS.update(STYLES)
+
+
 TEXTURES = {
     "smooth plaster": "smooth painted plaster",
     "rough plaster": "rough sand-textured plaster",
@@ -68,6 +105,15 @@ TEXTURES = {
     "concrete": "exposed board-formed concrete",
     "wood": "vertical wooden cladding",
     "marble": "polished marble",
+    "corten steel": "rusty corten weathering steel cladding",
+    "terrazzo": "terrazzo with stone chips",
+    "fluted panel": "fluted vertical timber panels",
+    "laterite": "laterite stone blocks",
+    "slate": "dark slate cladding",
+    "zinc": "standing-seam zinc cladding",
+    "metal louvres": "black metal louvres",
+    "fibre cement": "fibre-cement panels with visible joints",
+    "zellige": "glazed zellige tile",
 }
 
 EXTRAS = {
@@ -223,3 +269,44 @@ LIGHTING = {
     "golden": "Golden-hour sun ~5-10 degrees above the horizon, 3500-4500K, long soft shadows, orange-pink sky.",
     "overcast": "Overcast sky dome, soft even light 6000-7000K, low contrast, damp ground.",
 }
+
+
+# ---------- user-made styles (saved on the server, shared by every project) ----------
+import json as _json, re as _re
+from pathlib import Path as _Path
+
+CUSTOM_FILE = None            # set by main (outputs/custom_styles.json)
+BUILTIN = set(PRESETS)
+
+
+def load_custom(path):
+    """Read saved styles and add them to PRESETS (ids start with 'my_')."""
+    global CUSTOM_FILE
+    CUSTOM_FILE = _Path(path)
+    for k in [k for k in PRESETS if k.startswith("my_")]: PRESETS.pop(k)
+    if CUSTOM_FILE.is_file():
+        try:
+            for k, v in _json.loads(CUSTOM_FILE.read_text()).items():
+                if k.startswith("my_") and isinstance(v, dict) and v.get("prompt"):
+                    PRESETS[k] = {"label": "My · " + str(v.get("label", k))[:40], "prompt": str(v["prompt"])[:600],
+                                  "negative": str(v.get("negative", ""))[:300], **({"base": str(v["base"])[:400]} if v.get("base") else {})}
+        except Exception:
+            pass
+
+
+def save_custom():
+    CUSTOM_FILE.write_text(_json.dumps({k: {**v, "label": v["label"][5:]} for k, v in PRESETS.items() if k.startswith("my_")}))
+
+
+def add_custom(label, prompt, negative="", replace_base=True):
+    label = (label or "").strip()[:40]; prompt = (prompt or "").strip()
+    if not label or len(prompt) < 8: raise ValueError("Give the style a name and describe it (at least a few words).")
+    key = "my_" + (_re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_") or "style")
+    PRESETS[key] = {"label": "My · " + label, "prompt": prompt[:600], "negative": (negative or "").strip()[:300],
+                    **({"base": _GEN} if replace_base else {})}
+    save_custom(); return key
+
+
+def delete_custom(key):
+    if not key.startswith("my_") or key not in PRESETS: return False
+    PRESETS.pop(key); save_custom(); return True
