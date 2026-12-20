@@ -24,6 +24,7 @@ def index():
 @app.get("/api/config")
 def config():
     return {"mock": pipeline.MOCK, "base": BASE, "negative": NEGATIVE,
+            "engines": {k: {"label": v["label"], "steps": v["steps"], "guidance": v["guidance"]} for k, v in pipeline.ENGINES.items()},
             "presets": {k: v["label"] for k, v in PRESETS.items()}}
 
 
@@ -36,8 +37,9 @@ async def generate(
     presets: str = Form("dusk,day,golden"),  # one option per preset -> "AI gives options"
     per_preset: int = Form(1),
     modes: str = Form("canny"),         # canny | depth | canny,depth
-    steps: int = Form(28),
-    guidance: float = Form(7.5),
+    engine: str = Form("sd15"),         # sd15 | sdxl
+    steps: int = Form(0),               # 0 = engine default
+    guidance: float = Form(0),
     control_scale: float = Form(1.0),
     seed: int = Form(-1),               # fixed seed => keep the same composition while editing prompt
 ):
@@ -49,6 +51,8 @@ async def generate(
     else:
         raise HTTPException(400, "Upload an input image first.")
 
+    if engine not in pipeline.ENGINES:
+        raise HTTPException(400, "Unknown engine")
     src = Image.open(OUT / f"{sid}_input.png")
     mode_list = [m for m in modes.split(",") if m in ("canny", "depth")] or ["canny"]
     keys = [p for p in presets.split(",") if p in PRESETS] or ["dusk"]
@@ -63,7 +67,7 @@ async def generate(
             seeds = [seed + i for i in range(per_preset)]
         maps, imgs, used = pipeline.generate(
             src, full, negative, mode_list, per_preset, seeds,
-            steps=steps, guidance=guidance, control_scale=control_scale)
+            steps=steps, guidance=guidance, control_scale=control_scale, engine=engine)
         for m, im in maps.items():
             name = f"{sid}_{m}.png"; im.save(OUT / name); maps_url[m] = f"/outputs/{name}"
         for im, s in zip(imgs, used):

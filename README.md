@@ -14,7 +14,15 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload            # needs an NVIDIA GPU (8GB+ recommended)
 MOCK=1 uvicorn app.main:app --reload     # UI/flow test, no GPU or model download
 ```
-Open http://localhost:8000. Env vars: `BASE_MODEL`, `CANNY_MODEL`, `DEPTH_MODEL` (default SD 1.5 Realistic Vision + ControlNet 1.1).
+Open http://localhost:8000. 
+## Engines (pick in the UI)
+| Engine | Models | VRAM | Size |
+|---|---|---|---|
+| `sd15` | Realistic Vision 5.1 + ControlNet 1.1 canny/depth | 6-8GB | 768px |
+| `sdxl` (default) | RealVisXL 4.0 + diffusers SDXL ControlNet canny/depth + fp16-fix VAE | 12GB+ | 1024px |
+
+Override with env vars: `BASE_MODEL`, `CANNY_MODEL`, `DEPTH_MODEL` (SD1.5) and `SDXL_BASE_MODEL`, `SDXL_CANNY_MODEL`, `SDXL_DEPTH_MODEL`, `SDXL_VAE`.
+Tip for SDXL: use Canny + Depth together and structure strength ~0.8-1.0.
 
 ## Layout
 `app/pipeline.py` ControlNet pipeline · `app/presets.py` styles/prompts · `app/main.py` API · `static/index.html` UI

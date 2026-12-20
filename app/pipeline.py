@@ -5,9 +5,23 @@ import cv2
 from PIL import Image, ImageOps
 
 MOCK = os.getenv("MOCK", "0") == "1"
-BASE_MODEL = os.getenv("BASE_MODEL", "SG161222/Realistic_Vision_V5.1_noVAE")
-CANNY_MODEL = os.getenv("CANNY_MODEL", "lllyasviel/control_v11p_sd15_canny")
-DEPTH_MODEL = os.getenv("DEPTH_MODEL", "lllyasviel/control_v11f1p_sd15_depth")
+ENGINES = {
+    "sd15": {
+        "label": "Stable Diffusion 1.5 (fast, 6-8GB VRAM)",
+        "base": os.getenv("BASE_MODEL", "SG161222/Realistic_Vision_V5.1_noVAE"),
+        "canny": os.getenv("CANNY_MODEL", "lllyasviel/control_v11p_sd15_canny"),
+        "depth": os.getenv("DEPTH_MODEL", "lllyasviel/control_v11f1p_sd15_depth"),
+        "size": 768, "steps": 28, "guidance": 7.5,
+    },
+    "sdxl": {
+        "label": "SDXL (better realism, 12GB+ VRAM)",
+        "base": os.getenv("SDXL_BASE_MODEL", "SG161222/RealVisXL_V4.0"),
+        "canny": os.getenv("SDXL_CANNY_MODEL", "diffusers/controlnet-canny-sdxl-1.0"),
+        "depth": os.getenv("SDXL_DEPTH_MODEL", "diffusers/controlnet-depth-sdxl-1.0-small"),
+        "vae": os.getenv("SDXL_VAE", "madebyollin/sdxl-vae-fp16-fix"),
+        "size": 1024, "steps": 30, "guidance": 6.0,
+    },
+}
 
 _pipes = {}
 _depth_estimator = None
@@ -41,31 +55,40 @@ def depth_map(img: Image.Image) -> Image.Image:
     return Image.fromarray(np.stack([d] * 3, -1))
 
 
-def _get_pipe(modes):
-    key = tuple(modes)
+def _get_pipe(engine, modes):
+    key = (engine, tuple(modes))
     if key in _pipes:
         return _pipes[key]
     import torch
-    from diffusers import (ControlNetModel, StableDiffusionControlNetPipeline,
-                           UniPCMultistepScheduler)
-    dtype = torch.float16 if torch.cuda.is_available() else torch.float32
-    ids = {"canny": CANNY_MODEL, "depth": DEPTH_MODEL}
-    nets = [ControlNetModel.from_pretrained(ids[m], torch_dtype=dtype) for m in modes]
-    pipe = StableDiffusionControlNetPipeline.from_pretrained(
-        BASE_MODEL, controlnet=nets if len(nets) > 1 else nets[0],
-        torch_dtype=dtype, safety_checker=None)
+    from diffusers import (AutoencoderKL, ControlNetModel, StableDiffusionControlNetPipeline,
+                           StableDiffusionXLControlNetPipeline, UniPCMultistepScheduler)
+    cfg = ENGINES[engine]
+    cuda = torch.cuda.is_available()
+    dtype = torch.float16 if cuda else torch.float32
+    nets = [ControlNetModel.from_pretrained(cfg[m], torch_dtype=dtype) for m in modes]
+    kw = dict(controlnet=nets if len(nets) > 1 else nets[0], torch_dtype=dtype)
+    if engine == "sdxl":
+        kw["vae"] = AutoencoderKL.from_pretrained(cfg["vae"], torch_dtype=dtype)  # avoids NaN/black images in fp16
+        pipe = StableDiffusionXLControlNetPipeline.from_pretrained(cfg["base"], **kw)
+    else:
+        pipe = StableDiffusionControlNetPipeline.from_pretrained(cfg["base"], safety_checker=None, **kw)
     pipe.scheduler = UniPCMultistepScheduler.from_config(pipe.scheduler.config)
-    if torch.cuda.is_available():
+    if cuda:
         pipe.enable_model_cpu_offload()
+        if engine == "sdxl":
+            pipe.enable_vae_tiling()
     _pipes.clear()  # keep only one pipeline in memory
     _pipes[key] = pipe
     return pipe
 
 
 def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
-             steps=28, guidance=7.5, control_scale=1.0):
+             steps=None, guidance=None, control_scale=1.0, engine="sd15"):
     """Return (control_maps, images, seeds_used)."""
-    src = fit(src)
+    cfg = ENGINES[engine]
+    steps = steps or cfg["steps"]
+    guidance = guidance or cfg["guidance"]
+    src = fit(src, cfg["size"])
     maps = {}
     if "canny" in modes:
         maps["canny"] = canny_map(src)
@@ -80,7 +103,7 @@ def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
         return maps, out, seeds
 
     import torch
-    pipe = _get_pipe(modes)
+    pipe = _get_pipe(engine, modes)
     ctrl = [maps[m] for m in modes]
     multi = len(ctrl) > 1
     images = []

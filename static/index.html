@@ -23,6 +23,7 @@ figcaption{padding:10px;font-size:13px;color:#9aa0ac}figcaption b{color:#e8e8ea}
 <label>3 · Options the AI should propose</label><div class="chips" id="presets"></div>
 <div class="row"><div><label>Variations / option</label><input type="number" id="per" value="1" min="1" max="4"></div>
 <div><label>Seed (-1 random)</label><input type="number" id="seed" value="-1"></div></div>
+<label>Engine</label><select id="engine"></select>
 <label>Control type</label><select id="modes"><option value="canny">Canny edges (sharp geometry)</option><option value="depth">Depth (softer, more freedom)</option><option value="canny,depth">Canny + Depth (best fidelity)</option></select>
 <div class="row"><div><label>Steps</label><input type="number" id="steps" value="28"></div><div><label>Guidance</label><input type="number" id="guid" value="7.5" step=".5"></div></div>
 <label>Structure strength <span id="csv">1.0</span></label><input type="range" id="cs" min="0.3" max="1.5" step=".05" value="1" style="width:100%">
@@ -33,8 +34,11 @@ figcaption{padding:10px;font-size:13px;color:#9aa0ac}figcaption b{color:#e8e8ea}
 <div id="input"></div><div class="pair" id="out"></div></main>
 <script>
 const $=id=>document.getElementById(id);let sourceId="";
-fetch('/api/config').then(r=>r.json()).then(c=>{$('mock').hidden=!c.mock;$('neg').value=c.negative;
+fetch('/api/config').then(r=>r.json()).then(c=>{$('mock').hidden=!c.mock;$('neg').value=c.negative;window.ENG=c.engines;
+ $('engine').innerHTML=Object.entries(c.engines).map(([k,v])=>`<option value=${k}>${v.label}</option>`).join('');$('engine').value='sdxl';setEng();
  $('presets').innerHTML=Object.entries(c.presets).map(([k,v],i)=>`<label><input type=checkbox value=${k} ${i<3?'checked':''}>${v}</label>`).join('')});
+function setEng(){const e=ENG[$('engine').value];$('steps').value=e.steps;$('guid').value=e.guidance}
+$('engine').onchange=setEng;
 $('cs').oninput=e=>$('csv').textContent=e.target.value;
 $('file').onchange=()=>{sourceId="";const f=$('file').files[0];if(f)$('input').innerHTML=`<figure class=in><img src="${URL.createObjectURL(f)}"><figcaption><b>Input</b></figcaption></figure>`};
 async function run(seedOverride,promptOverride,presetsOverride){
@@ -42,7 +46,7 @@ async function run(seedOverride,promptOverride,presetsOverride){
  if(f&&!sourceId)fd.append('image',f);else if(sourceId)fd.append('source_id',sourceId);else return alert('Choose an input image first');
  fd.append('prompt',promptOverride??$('prompt').value);fd.append('negative',$('neg').value);
  fd.append('presets',presetsOverride??[...document.querySelectorAll('#presets input:checked')].map(i=>i.value).join(','));
- fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('steps',$('steps').value);
+ fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('steps',$('steps').value);
  fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);
  $('go').disabled=true;$('status').textContent='Generating… (first run downloads models)';
  try{const r=await fetch('/api/generate',{method:'POST',body:fd});if(!r.ok)throw new Error(await r.text());
