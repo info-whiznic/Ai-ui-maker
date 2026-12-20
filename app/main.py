@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
 from . import pipeline
-from .presets import BASE, NEGATIVE, PRESETS
+from .presets import BASE, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "outputs"
@@ -25,6 +25,7 @@ def index():
 def config():
     return {"mock": pipeline.MOCK, "base": BASE, "negative": NEGATIVE,
             "engines": {k: {"label": v["label"], "steps": v["steps"], "guidance": v["guidance"]} for k, v in pipeline.ENGINES.items()},
+            "textures": list(TEXTURES), "extras": EXTRAS,
             "presets": {k: v["label"] for k, v in PRESETS.items()}}
 
 
@@ -37,6 +38,7 @@ async def generate(
     presets: str = Form("dusk,day,golden"),  # one option per preset -> "AI gives options"
     per_preset: int = Form(1),
     modes: str = Form("canny"),         # canny | depth | canny,depth
+    custom: str = Form("{}"),           # JSON: colours / textures / extras per building part
     engine: str = Form("sd15"),         # sd15 | sdxl
     steps: int = Form(0),               # 0 = engine default
     guidance: float = Form(0),
@@ -57,10 +59,14 @@ async def generate(
     mode_list = [m for m in modes.split(",") if m in ("canny", "depth")] or ["canny"]
     keys = [p for p in presets.split(",") if p in PRESETS] or ["dusk"]
     per_preset = max(1, min(per_preset, 4))
+    try:
+        custom_txt = build_custom(json.loads(custom or "{}"))
+    except Exception:
+        raise HTTPException(400, "Bad custom JSON")
 
     options, maps_url = [], {}
     for key in keys:
-        full = f"{prompt.strip()}, {PRESETS[key]['prompt']}, {BASE}".strip(", ")
+        full = f"{prompt.strip()}, {custom_txt}, {PRESETS[key]['prompt']}, {BASE}".replace(", , ", ", ").strip(", ")
         seeds = [seed if seed >= 0 else random.randint(0, 2**31 - 1) + i
                  for i in range(per_preset)]
         if seed >= 0:

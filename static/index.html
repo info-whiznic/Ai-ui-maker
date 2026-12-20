@@ -14,12 +14,17 @@ button.sec{background:#2b2f38;color:#e8e8ea;margin-top:6px;width:auto;padding:6p
 figure{margin:0;background:#1c1f25;border:1px solid #2b2f38;border-radius:12px;overflow:hidden}figure img{width:100%;display:block}
 figcaption{padding:10px;font-size:13px;color:#9aa0ac}figcaption b{color:#e8e8ea}.in{max-width:360px;margin-bottom:16px}
 .badge{background:#3a2d12;color:#e0a458;border-radius:6px;padding:2px 8px;font-size:12px}#status{margin:10px 0;color:#9aa0ac}
+details{margin-top:12px;background:#12141a;border:1px solid #333845;border-radius:8px;padding:8px 10px}summary{cursor:pointer;font-weight:600;color:#e0a458}
+.cg{display:grid;grid-template-columns:70px 44px 1fr;gap:6px;align-items:center;margin-top:8px;font-size:13px}.cg input[type=color]{width:44px;height:30px;padding:0;border:0;background:none}
+.cg input[type=checkbox]{margin:0}.cg select{padding:5px}
 </style></head><body>
 <aside>
 <h1>AI Facade Render Maker <span id="mock" class="badge" hidden>MOCK</span></h1>
 <label>1 · Input (3D model screenshot)</label><input type="file" id="file" accept="image/*">
 <label>2 · Your changes (prompt)</label>
 <textarea id="prompt" placeholder="e.g. beige plaster, wooden soffit ceiling, hanging swing on terrace, name plate 'Moliya Family'"></textarea>
+<details open><summary>Customize colours &amp; materials</summary>
+<div id="parts"></div><label>Extras</label><div class="chips" id="extras"></div></details>
 <label>3 · Options the AI should propose</label><div class="chips" id="presets"></div>
 <div class="row"><div><label>Variations / option</label><input type="number" id="per" value="1" min="1" max="4"></div>
 <div><label>Seed (-1 random)</label><input type="number" id="seed" value="-1"></div></div>
@@ -34,11 +39,22 @@ figcaption{padding:10px;font-size:13px;color:#9aa0ac}figcaption b{color:#e8e8ea}
 <div id="input"></div><div class="pair" id="out"></div></main>
 <script>
 const $=id=>document.getElementById(id);let sourceId="";
-fetch('/api/config').then(r=>r.json()).then(c=>{$('mock').hidden=!c.mock;$('neg').value=c.negative;window.ENG=c.engines;
+fetch('/api/config').then(r=>r.json()).then(c=>{$('mock').hidden=!c.mock;$('neg').value=c.negative;window.ENG=c.engines;buildParts(c);
  $('engine').innerHTML=Object.entries(c.engines).map(([k,v])=>`<option value=${k}>${v.label}</option>`).join('');$('engine').value='sdxl';setEng();
  $('presets').innerHTML=Object.entries(c.presets).map(([k,v],i)=>`<label><input type=checkbox value=${k} ${i<3?'checked':''}>${v}</label>`).join('')});
 function setEng(){const e=ENG[$('engine').value];$('steps').value=e.steps;$('guid').value=e.guidance}
 $('engine').onchange=setEng;
+const PARTS=[['walls','Walls',1,1],['ceiling','Soffit',1,1],['frames','Frames',1,0],['gate','Gate',1,1],['compound','Side wall',1,1]];
+function buildParts(c){$('parts').innerHTML=PARTS.map(([k,l,col,tex])=>`<div class=cg><span>${l}</span>
+ <span>${col?`<input type=color id=c_${k} value="#d2a679" oninput="this.dataset.on=1">`:''}</span>
+ <select id=t_${k}><option value="">keep as model</option>${tex?c.textures.map(t=>`<option>${t}</option>`).join(''):''}</select></div>`).join('')
+ +`<div class=cg><span>Railing</span><span></span><select id=r_rail><option value="">keep</option><option>frameless glass</option><option>black steel</option><option>wooden slats</option></select></div>
+ <div class=cg><span>Ground</span><span></span><select id=r_ground><option value="">keep</option><option>wet reflective asphalt</option><option>dry concrete road</option><option>paved stone</option></select></div>`;
+ $('extras').innerHTML=Object.entries(c.extras).map(([k])=>`<label><input type=checkbox value=${k}>${k}</label>`).join('')}
+function customJSON(){const o={};PARTS.forEach(([k,,col,tex])=>{const c=$('c_'+k),t=$('t_'+k).value;const d={};
+ if(c&&c.dataset.on)d.color=c.value;if(t)tex?d.texture=t:d.material=t;if(Object.keys(d).length)o[k]=d});
+ if($('r_rail').value)o.railing=$('r_rail').value;if($('r_ground').value)o.ground=$('r_ground').value;
+ o.extras=[...document.querySelectorAll('#extras input:checked')].map(i=>i.value);return JSON.stringify(o)}
 $('cs').oninput=e=>$('csv').textContent=e.target.value;
 $('file').onchange=()=>{sourceId="";const f=$('file').files[0];if(f)$('input').innerHTML=`<figure class=in><img src="${URL.createObjectURL(f)}"><figcaption><b>Input</b></figcaption></figure>`};
 async function run(seedOverride,promptOverride,presetsOverride){
@@ -46,7 +62,7 @@ async function run(seedOverride,promptOverride,presetsOverride){
  if(f&&!sourceId)fd.append('image',f);else if(sourceId)fd.append('source_id',sourceId);else return alert('Choose an input image first');
  fd.append('prompt',promptOverride??$('prompt').value);fd.append('negative',$('neg').value);
  fd.append('presets',presetsOverride??[...document.querySelectorAll('#presets input:checked')].map(i=>i.value).join(','));
- fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('steps',$('steps').value);
+ fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());fd.append('steps',$('steps').value);
  fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);
  $('go').disabled=true;$('status').textContent='Generating… (first run downloads models)';
  try{const r=await fetch('/api/generate',{method:'POST',body:fd});if(!r.ok)throw new Error(await r.text());
