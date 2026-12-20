@@ -50,3 +50,11 @@ Input (auto-cropped) | Canny edges used by ControlNet | Output with the "Match r
 Closer results: use SDXL on a GPU, Canny + Depth, a reference render as the style reference (strength ~0.5), and add the jaali gate / name plate in an editor afterwards.
 
 ![Match scores](examples/match_scores_screenshot.png)
+
+## Tested tips (SD 1.5, CPU, same model/seed/prompt; scores vs your reference render)
+| Setup | Structure | Color | Result |
+|---|---|---|---|
+| One global style reference | 63 | 85 | Best overall balance |
+| Regions: gate + sky/trees (no walls) | 56 | n/a here | Closer trees, sky and gate; walls turn pale grey |
+| Regions + plaster wall region 0.75 | 60 | 81 | Speckled stone walls |
+| Regions + plaster wall region 0.35 | 56 | 79 | Green mosaic walls: **don't use a wall region**, set wall colour/texture with the Customize panel instead |
