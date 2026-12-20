@@ -36,3 +36,12 @@ Tested on: SketchUp facade, massing sketch, the Moliya reference, 14 example ren
 - Arch ranking now puts openings with clear contrast first: the AI render now finds 5 of 5 pointed arches (was 3). The SketchUp facade still finds 3 of 5. The brick apartment image's small round arches are still missed (large pilaster look-alikes win); use the Arches tool.
 - Style from picture only measures colour, light, greenery, symmetry and line direction. It cannot name materials or shapes; add those yourself.
 - Phone layout checked for page overflow in an iPhone emulation only, not on a real phone.
+
+## Simple-flow test (upload + one style, real CPU SD1.5, 20 steps, no reference, no colours set)
+| Input | Style | Structure | Result |
+|---|---|---|---|
+| Massing sketch | Brutalist | 78 % | Best case: layout and trees kept, believable raw concrete. Grass strips turned to concrete; sky very dark. |
+| SketchUp facade | Mediterranean | 49 % | Layout kept, but glass arches became wooden doors, the gate became wood, the name plate vanished, everything got an orange wash and a swimming pool appeared. |
+| Brick apartment | Art deco | 42 % | Layout kept, but the style repainted the building: red brick strips became white and gold, sky went brown, dark gate turned gold. |
+
+Issues: (1) a style alone overrides the input's own colours and materials; set colours/materials or add a reference image to keep them. (2) Glass reads as wood or doors without a "glass" instruction. (3) Text on the model (name plates) is lost. (4) Unrequested objects appear (pool, car). (5) The structure score drops when a style changes materials even if the layout is right, so 40-50 % can still be a good layout. (6) Each CPU render takes 3.5-6 min; a GPU is needed for real use. Mock mode ran 13 image types x all 16 styles with no crash.
