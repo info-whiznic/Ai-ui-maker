@@ -55,6 +55,6 @@ Closer results: use SDXL on a GPU, Canny + Depth, a reference render as the styl
 | Setup | Structure | Color | Result |
 |---|---|---|---|
 | One global style reference | 63 | 85 | Best overall balance |
-| Regions: gate + sky/trees (no walls) | 56 | n/a here | Closer trees, sky and gate; walls turn pale grey |
+| Regions: gate + sky/trees (no walls) | 56 | 78 | Closer trees, sky and gate; walls turn pale grey |
 | Regions + plaster wall region 0.75 | 60 | 81 | Speckled stone walls |
 | Regions + plaster wall region 0.35 | 56 | 79 | Green mosaic walls: **don't use a wall region**, set wall colour/texture with the Customize panel instead |
