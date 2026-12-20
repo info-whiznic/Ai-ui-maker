@@ -696,3 +696,12 @@ def test_detect_and_match_endpoints(client):
     assert r.status_code == 200 and _wait(client, r.json()["job_id"])["status"] == "done"
     r = client.post("/api/match_reference", data={"source": src, "remove_boxes": "oops"}, files={"reference": ("r.png", _png(ref), "image/png")})
     assert r.status_code == 400
+
+
+def test_arches_from_rough_boxes():
+    from app import finish
+    m = Image.new("L", (300, 300), 0); d = ImageDraw.Draw(m)
+    d.rectangle((40, 60, 100, 200), fill=255); d.rectangle((160, 60, 220, 200), fill=255)
+    for kind in ("round", "pointed"):
+        hs = finish.arches_from_boxes(m, kind)
+        assert len(hs) == 2 and all(0.55 < h.sum() / (61 * 141) < 1.0 for h in hs)

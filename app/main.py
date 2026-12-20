@@ -1335,14 +1335,16 @@ async def api_match_reference(
     source: str = Form(...), reference: UploadFile = File(...),
     grade: float = Form(0.7), swap_sky: int = Form(1), foliage: int = Form(1), road: float = Form(0.0), base_y: float = Form(0.9),
     downlights: int = Form(0), soffit: UploadFile = File(None), glass: UploadFile = File(None), trim: int = Form(0),
-    lamps: str = Form("[]"), upscale: int = Form(0), arches: int = Form(0), remove_boxes: str = Form("[]"),
+    lamps: str = Form("[]"), upscale: int = Form(0), arches: int = Form(0), arch_kind: str = Form("auto"), remove_boxes: str = Form("[]"),
 ):
     """Pull a render toward a reference image: sky, side foliage, colour grade, wet road, plus optional lights on
     a soffit (downlights), glass openings (warm outline) and wall lamps (list of [x, y] fractions)."""
     name, img = _load_source(source)
     ref = Image.open(io.BytesIO(await reference.read())).convert("RGB")
     soff = await _read_mask(soffit) if soffit is not None and soffit.filename and downlights > 0 else None
-    gls = await _read_mask(glass) if glass is not None and glass.filename and trim else None
+    gls = await _read_mask(glass) if glass is not None and glass.filename and (trim or arches == 2) else None
+    if arch_kind not in ("auto", "pointed", "round", "box_round", "box_pointed", "shape"):
+        raise HTTPException(400, "arch_kind must be auto, pointed, round, box_round, box_pointed or shape")
     try:
         lamp_pts = [(float(a), float(b)) for a, b in json.loads(lamps or "[]")][:12]
     except Exception:
@@ -1362,7 +1364,11 @@ async def api_match_reference(
         if grade > 0:
             out = finishmod.grade_to_reference(out, ref, max(0.0, min(grade, 1.0))); steps.append("grade")
         if arches:
-            ms = finishmod.arch_masks(out)
+            if arches == 2 and gls is not None:      # openings come from the user's own painted / click-selected areas
+                ms = finishmod.arch_hulls(gls) if arch_kind == "shape" else finishmod.arches_from_boxes(gls, "pointed" if arch_kind == "box_pointed" else "round")
+            else:
+                bx, kd = finishmod.detect_arches(out, kind=arch_kind if arch_kind in ("pointed", "round") else "auto", return_kind=True)
+                ms = finishmod.arch_masks(out, bx, kd) if bx else []
             if not ms: steps.append("arches: none found")
             for m in ms: out = finishmod.dark_glass(out, m)
             for m in ms: out = finishmod.glow_outline(out, m, strength=0.8)
@@ -1374,7 +1380,7 @@ async def api_match_reference(
             out = finishmod.wet_road(out, base_y, max(0.0, min(road, 1.0))); steps.append("wet road")
         if soff is not None:
             out = finishmod.add_downlights(out, soff, max(1, min(downlights, 20))); steps.append("downlights")
-        if gls is not None:
+        if gls is not None and trim:
             out = finishmod.add_trim_glow(out, gls); steps.append("trim glow")
         if lamp_pts:
             out = finishmod.add_wall_lamps(out, lamp_pts); steps.append("lamps")
@@ -1384,8 +1390,10 @@ async def api_match_reference(
 
 
 @app.post("/api/detect_arches")
-async def api_detect_arches(source: str = Form(...)):
+async def api_detect_arches(source: str = Form(...), arch_kind: str = Form("auto")):
     """Find pointed-arch openings in a picture: boxes [x, y, w, h] in pixels, left to right."""
     name, img = _load_source(source)
-    boxes = finishmod.detect_arches(img)
-    return {"count": len(boxes), "boxes": boxes, "size": list(img.size)}
+    if arch_kind not in ("auto", "pointed", "round", "box_round", "box_pointed", "shape"):
+        raise HTTPException(400, "arch_kind must be auto, pointed, round, box_round, box_pointed or shape")
+    boxes, kind = finishmod.detect_arches(img, kind=arch_kind, return_kind=True)
+    return {"count": len(boxes), "boxes": boxes, "kind": kind, "size": list(img.size)}

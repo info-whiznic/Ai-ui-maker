@@ -283,55 +283,94 @@ def lock_structure(img, src, strength=0.35, skip=None):
 
 
 # ---------- automatic arch detection ----------
-def _arch_template(w, h, ratio=0.4):
-    t = np.linspace(0, 1, 40); spring = h * ratio; xm = w / 2
-    left = [(xm * (u ** 2.2), spring * (1 - u)) for u in t]
-    right = [(w - xm * (u ** 2.2), spring * (1 - u)) for u in t]
+def _arch_template(w, h, ratio=0.4, kind="pointed"):
     T = np.zeros((int(h) + 5, int(w) + 5), np.float32)
-    for pts in ([(0, h)] + left, [(w, h)] + right):
+    if kind == "round":
+        r = w / 2; th = np.linspace(np.pi, 2 * np.pi, 50)
+        arc = [(r + r * np.cos(t), r + r * np.sin(t)) for t in th]
+        lines = [[(0, h), (0, r)] + arc[:1], arc, arc[-1:] + [(w, r), (w, h)]]
+    else:
+        t = np.linspace(0, 1, 40); spring = h * ratio; xm = w / 2
+        left = [(xm * (u ** 2.2), spring * (1 - u)) for u in t]
+        right = [(w - xm * (u ** 2.2), spring * (1 - u)) for u in t]
+        lines = [[(0, h)] + left, [(w, h)] + right]
+    for pts in lines:
         cv2.polylines(T, [np.round(np.array(pts, np.float32) + 2).astype(np.int32)], False, 1.0, 1)
     return T
 
 
-def detect_arches(img, min_count=2, max_found=10):
-    """Find pointed (gothic) arch openings. Returns [(x, y, w, h)] in image pixels, left to right.
-    Chamfer-style matching of an arch outline against the edge map, then keeps the biggest row of
-    similar arches that share a sill line (a single stray match is dropped). May return [] (no arches)."""
+def _detect_kind(M, w0, h0, kind):
+    cands = []
+    aspects = (1.8, 2.3, 2.9, 3.6) if kind == "pointed" else (1.4, 1.8, 2.3, 3.0)
+    for w in range(max(8, int(w0 * 0.045)), int(w0 * 0.14) + 1, 3):
+        for asp in aspects:
+            h = int(w * asp)
+            if h >= h0 * 0.7: continue
+            T = _arch_template(w, h, kind=kind); sc = 1 - cv2.matchTemplate(M, T, cv2.TM_CCORR) / T.sum()
+            ys, xs = np.where(sc < 0.08)
+            cands += [(x, y, w, h, float(sc[y, x])) for y, x in zip(ys, xs)]
+    cands.sort(key=lambda c: -(c[2] * c[3]))      # larger first: mullion pairs inside an opening are smaller
+    keep = []; scores = {}
+    for x, y, w, h, c in cands:
+        ok = True
+        for k in keep:
+            ix = min(x + w, k[0] + k[2]) - max(x, k[0]); iy = min(y + h, k[1] + k[3]) - max(y, k[1])
+            if ix > 0 and iy > 0 and ix * iy > 0.3 * min(w * h, k[2] * k[3]): ok = False; break
+        if ok: keep.append((x, y, w, h)); scores[(x, y, w, h)] = c
+        if len(keep) >= 40: break
+    best = []; area = lambda g: sum(k[2] * k[3] for k in g)
+    for ref in keep:           # real arches: same sill line, similar height AND width, side by side
+        grp = [k for k in keep if abs((k[1] + k[3]) - (ref[1] + ref[3])) <= 0.045 * h0
+               and 0.6 <= k[3] / ref[3] <= 1.6 and 0.65 <= k[2] / ref[2] <= 1.5]
+        if area(grp) > area(best): best = grp
+    return sorted(best, key=lambda k: k[0]), (float(np.mean([scores[k] for k in best])) if best else 1.0)
+
+
+def detect_arches(img, min_count=2, max_found=10, kind="auto", return_kind=False):
+    """Find arch openings (kind "pointed", "round" or "auto"). Returns [(x, y, w, h)] in image pixels, left to
+    right (and the kind when return_kind). Edge-map outline matching; keeps the biggest row of similar arches that
+    share a sill line, so a single stray match is dropped. May return [] when there are none."""
     im = np.array(img.convert("RGB")); H, W = im.shape[:2]
     s = min(1.0, 560.0 / max(H, W))
     small = cv2.resize(im, (int(W * s), int(H * s)), interpolation=cv2.INTER_AREA) if s < 1 else im
     h0, w0 = small.shape[:2]
     g = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_RGB2GRAY), (0, 0), 1.0)
-    e = cv2.Canny(g, 30, 90)
-    M = (cv2.distanceTransform((e == 0).astype(np.uint8), cv2.DIST_L2, 3) <= 1.5).astype(np.float32)
-    cands = []
-    for w in range(max(8, int(w0 * 0.045)), int(w0 * 0.14) + 1, 3):
-        for asp in (1.8, 2.3, 2.9, 3.6):
-            h = int(w * asp)
-            if h >= h0 * 0.7: continue
-            T = _arch_template(w, h); sc = 1 - cv2.matchTemplate(M, T, cv2.TM_CCORR) / T.sum()
-            ys, xs = np.where(sc < 0.08)
-            cands += [(x, y, w, h) for y, x in zip(ys, xs)]
-    cands.sort(key=lambda c: -(c[2] * c[3]))
-    keep = []
-    for x, y, w, h in cands:
-        if all(min(x + w, k[0] + k[2]) - max(x, k[0]) <= 0 or min(y + h, k[1] + k[3]) - max(y, k[1]) <= 0 or
-               (min(x + w, k[0] + k[2]) - max(x, k[0])) * (min(y + h, k[1] + k[3]) - max(y, k[1])) <= 0.3 * min(w * h, k[2] * k[3]) for k in keep):
-            keep.append((x, y, w, h))
-        if len(keep) >= 40: break
-    best = []
-    for ref in keep:                                   # arches share a sill line and have similar heights
-        grp = [k for k in keep if abs((k[1] + k[3]) - (ref[1] + ref[3])) <= 0.045 * h0 and 0.55 <= k[3] / ref[3] <= 1.8]
-        if sum(k[2] * k[3] for k in grp) > sum(k[2] * k[3] for k in best): best = grp   # biggest total area wins, not most matches
-    if len(best) < min_count: return []
-    best = sorted(best, key=lambda k: k[0])[:max_found]
-    return [(int(x / s), int(y / s), int(w / s), int(h / s)) for x, y, w, h in best]
+    M = (cv2.distanceTransform((cv2.Canny(g, 30, 90) == 0).astype(np.uint8), cv2.DIST_L2, 3) <= 1.5).astype(np.float32)
+    kinds = ["pointed", "round"] if kind == "auto" else [kind]
+    res = {k: _detect_kind(M, w0, h0, k) for k in kinds}
+    qual = {k: v[1] for k, v in res.items()}; res = {k: v[0] for k, v in res.items() if len(v[0]) >= min_count}
+    if not res: return ([], None) if return_kind else []
+    k = "pointed" if "pointed" in res else next(iter(res))                     # gothic first: round outlines also fit plain pilasters
+    boxes = [(int(x / s), int(y / s), int(w / s), int(h / s)) for x, y, w, h in res[k][:max_found]]
+    return (boxes, k) if return_kind else boxes
 
 
-def arch_masks(img, boxes=None):
-    """Pointed-arch masks (uint8 0/1, image size) for detected or supplied (x, y, w, h) boxes."""
-    W, H = img.size; boxes = detect_arches(img) if boxes is None else boxes
+def round_arch(shape, x0, x1, top_y, base_y, n=40):
+    """Filled round (semicircular) arch mask: vertical sides, semicircle on top."""
+    H, W = shape; r = (x1 - x0) / 2; cx = (x0 + x1) / 2; cy = top_y + r
+    th = np.linspace(np.pi, 2 * np.pi, n)
+    pts = [(x0, base_y)] + [(cx + r * np.cos(t), cy + r * np.sin(t)) for t in th] + [(x1, base_y)]
+    m = np.zeros((H, W), np.uint8); cv2.fillPoly(m, [np.array(pts, np.int32)], 1); return m
+
+
+def arch_masks(img, boxes=None, kind=None):
+    """Arch masks (uint8 0/1, image size) for detected or supplied (x, y, w, h) boxes, shrunk from the trim to the glass."""
+    W, H = img.size
+    if boxes is None: boxes, kind = detect_arches(img, return_kind=True)
     out = []
-    for x, y, w, h in boxes:                          # shrink from the outer trim to the glass itself
-        out.append(pointed_arch((H, W), x + 0.1 * w, x + 0.9 * w, y + 0.06 * h, y + 0.42 * h, y + h))
+    for x, y, w, h in boxes:
+        if kind == "round": out.append(round_arch((H, W), x + 0.1 * w, x + 0.9 * w, y + 0.06 * h, y + h))
+        else: out.append(pointed_arch((H, W), x + 0.1 * w, x + 0.9 * w, y + 0.06 * h, y + 0.42 * h, y + h))
+    return out
+
+
+def arches_from_boxes(mask, kind="round", min_area=200):
+    """Each painted blob (a rough rectangle is enough) becomes one clean arch filling its bounding box."""
+    m = (np.array(mask) > 127).astype(np.uint8); H, W = m.shape
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    n, _, st, _ = cv2.connectedComponentsWithStats(m, connectivity=8); out = []
+    for i in range(1, n):
+        x, y, w, h, a = st[i]
+        if a < min_area or h < w * 0.8: continue
+        out.append(round_arch((H, W), x, x + w, y, y + h) if kind == "round" else pointed_arch((H, W), x, x + w, y, y + 0.4 * h, y + h))
     return out

@@ -21,3 +21,8 @@ Tested on: SketchUp facade, massing sketch, the Moliya reference, 14 example ren
 5. Dark neighbour blocks can be mistaken for sky or building by `auto_sky` on busy skylines.
 6. Not run on real hardware: SketchUp scripts, SDXL, auto-tune, SAM, Docker build.
 7. ~~No UI for `/api/match_reference`~~ done: Objects panel, mode "Match a reference look" (reference upload, sky, trees, grade, arch detection preview, wet road, remove a painted object).
+
+## Round-arch building test (7-storey apartment render)
+- Sky detection and sky swap worked first time (31 % sky, dusk swap clean).
+- **Auto arch detection gave confident wrong boxes** (brick strips and pilasters fit the outline). Rejected heuristics: coverage, band density. Fix: manual fallback - draw a rough box over each opening, choose "my boxes -> round/pointed arches" (`finish.arches_from_boxes`). Click-select leaks on soft-shaded recesses (tol 12 -> 1.3 %), so boxes are the reliable path.
+- Detector now also knows round arches (`kind=round`), tried only if no pointed row is found.
