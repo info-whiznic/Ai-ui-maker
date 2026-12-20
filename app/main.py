@@ -1,4 +1,4 @@
-import io, json, random, time, uuid
+import io, json, random, threading, time, uuid
 from pathlib import Path
 from fastapi import FastAPI, File, Form, UploadFile, HTTPException
 from fastapi.responses import FileResponse
@@ -13,6 +13,10 @@ OUT = ROOT / "outputs"
 OUT.mkdir(exist_ok=True)
 
 app = FastAPI(title="AI Facade Render Maker")
+JOBS = {}                     # job_id -> state (in memory)
+GPU_LOCK = threading.Lock()   # one render at a time; extra jobs wait as "queued"
+HISTORY = OUT / "history.json"
+_hist_lock = threading.Lock()
 app.mount("/outputs", StaticFiles(directory=OUT), name="outputs")
 
 
@@ -82,22 +86,90 @@ async def generate(
     except Exception:
         raise HTTPException(400, "Bad custom JSON")
 
-    options, maps_url = [], {}
-    for key in keys:
-        full = f"{prompt.strip()}, {custom_txt}, {PRESETS[key]['prompt']}, {BASE}".replace(", , ", ", ").strip(", ")
-        seeds = [seed if seed >= 0 else random.randint(0, 2**31 - 1) + i
-                 for i in range(per_preset)]
-        if seed >= 0:
-            seeds = [seed + i for i in range(per_preset)]
-        maps, imgs, used = pipeline.generate(
-            src, full, negative, mode_list, per_preset, seeds,
-            steps=steps, guidance=guidance, control_scale=control_scale, engine=engine,
-            reference=ref_img, regions=[dict(r) for r in regions], ref_scale=max(0.0, min(ref_scale, 1.0)))
-        for m, im in maps.items():
-            name = f"{sid}_{m}.png"; im.save(OUT / name); maps_url[m] = f"/outputs/{name}"
-        for im, s in zip(imgs, used):
-            name = f"{sid}_{key}_{s}_{uuid.uuid4().hex[:6]}.png"
-            im.save(OUT / name)
-            options.append({"preset": key, "label": PRESETS[key]["label"],
-                            "seed": s, "url": f"/outputs/{name}", "prompt": full})
-    return {"source_id": sid, "options": options, "control_maps": maps_url}
+    settings = {"prompt": prompt, "negative": negative, "presets": ",".join(keys), "per_preset": per_preset,
+                "modes": ",".join(mode_list), "engine": engine, "steps": steps, "guidance": guidance,
+                "control_scale": control_scale, "seed": seed, "custom": custom, "ref_scale": ref_scale,
+                "used_reference": ref_img is not None, "regions": len(regions)}
+    eff_steps = steps or pipeline.ENGINES[engine]["steps"]
+    job = {"id": uuid.uuid4().hex[:10], "source_id": sid, "status": "queued", "done": 0.0,
+           "total": float(len(keys) * per_preset * eff_steps), "options": [], "control_maps": {},
+           "error": None, "cancel": False, "created": time.time(), "started": None,
+           "finished": None, "settings": settings, "stage": "Waiting for GPU"}
+    JOBS[job["id"]] = job
+    threading.Thread(target=_run_job, daemon=True, args=(
+        job, src, keys, prompt, custom_txt, negative, mode_list, per_preset, seed, steps, guidance,
+        control_scale, engine, ref_img, regions, ref_scale)).start()
+    return {"job_id": job["id"], "source_id": sid}
+
+
+def _run_job(job, src, keys, prompt, custom_txt, negative, mode_list, per_preset, seed, steps, guidance,
+             control_scale, engine, ref_img, regions, ref_scale):
+    sid = job["source_id"]
+
+    def progress(n):
+        if job["cancel"]:
+            raise InterruptedError("cancelled")
+        job["done"] = min(job["done"] + n, job["total"])
+
+    try:
+        with GPU_LOCK:
+            if job["cancel"]:
+                raise InterruptedError("cancelled")
+            job["status"], job["started"] = "running", time.time()
+            for key in keys:
+                job["stage"] = f"Rendering {PRESETS[key]['label']}"
+                full = f"{prompt.strip()}, {custom_txt}, {PRESETS[key]['prompt']}, {BASE}".replace(", , ", ", ").strip(", ")
+                seeds = [seed + i if seed >= 0 else random.randint(0, 2**31 - 1) for i in range(per_preset)]
+                maps, imgs, used = pipeline.generate(
+                    src, full, negative, mode_list, per_preset, seeds,
+                    steps=steps, guidance=guidance, control_scale=control_scale, engine=engine,
+                    reference=ref_img, regions=[dict(r) for r in regions],
+                    ref_scale=max(0.0, min(ref_scale, 1.0)), progress=progress)
+                for m, im in maps.items():
+                    name = f"{sid}_{m}.png"; im.save(OUT / name); job["control_maps"][m] = f"/outputs/{name}"
+                for im, sd in zip(imgs, used):   # options appear in the UI as soon as each finishes
+                    name = f"{sid}_{key}_{sd}_{uuid.uuid4().hex[:6]}.png"
+                    im.save(OUT / name)
+                    job["options"].append({"preset": key, "label": PRESETS[key]["label"], "seed": sd,
+                                           "url": f"/outputs/{name}", "prompt": full})
+        job["status"], job["done"], job["stage"] = "done", job["total"], "Finished"
+    except InterruptedError:
+        job["status"], job["stage"] = "cancelled", "Cancelled"
+    except Exception as e:  # surface model-download / CUDA errors in the UI
+        job["status"], job["error"], job["stage"] = "error", f"{type(e).__name__}: {e}", "Failed"
+    job["finished"] = time.time()
+    if job["options"]:
+        with _hist_lock:
+            hist = json.loads(HISTORY.read_text()) if HISTORY.exists() else []
+            hist.insert(0, {"id": job["id"], "source_id": sid, "time": job["finished"],
+                            "status": job["status"], "seconds": round(job["finished"] - job["started"], 1),
+                            "settings": job["settings"], "options": job["options"]})
+            HISTORY.write_text(json.dumps(hist[:50]))
+
+
+def _public(job):
+    d = {k: v for k, v in job.items() if k != "cancel"}
+    queued = [j for j in JOBS.values() if j["status"] == "queued" and j["created"] < job["created"]]
+    d["queue_position"] = len(queued) + 1 if job["status"] == "queued" else 0
+    d["elapsed"] = round((job["finished"] or time.time()) - job["started"], 1) if job["started"] else 0
+    return d
+
+
+@app.get("/api/jobs/{job_id}")
+def job_status(job_id: str):
+    if job_id not in JOBS:
+        raise HTTPException(404, "Unknown job")
+    return _public(JOBS[job_id])
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def job_cancel(job_id: str):
+    if job_id not in JOBS:
+        raise HTTPException(404, "Unknown job")
+    JOBS[job_id]["cancel"] = True
+    return {"ok": True}
+
+
+@app.get("/api/history")
+def history():
+    return json.loads(HISTORY.read_text()) if HISTORY.exists() else []

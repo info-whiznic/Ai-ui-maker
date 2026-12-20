@@ -1,5 +1,6 @@
 """ControlNet + Stable Diffusion wrapper (canny and/or depth) with a CPU-free MOCK mode."""
 import os
+import time
 import numpy as np
 import cv2
 from PIL import Image, ImageFilter, ImageOps
@@ -88,7 +89,7 @@ def _get_pipe(engine, modes, use_ref=False):
 
 def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
              steps=None, guidance=None, control_scale=1.0, engine="sd15",
-             reference=None, ref_scale=0.6, regions=None):
+             reference=None, ref_scale=0.6, regions=None, progress=None):
     """Return (control_maps, images, seeds_used).
 
     regions: optional list of {"ref": PIL, "mask": PIL 'L' (white = area), "scale": 0..1}.
@@ -96,6 +97,7 @@ def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
     When regions are given they replace the single global `reference`.
     """
     regions = regions or []
+    progress = progress or (lambda n: None)   # progress(units): called as steps complete; may raise to cancel
     cfg = ENGINES[engine]
     steps = steps or cfg["steps"]
     guidance = guidance or cfg["guidance"]
@@ -125,6 +127,9 @@ def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
             for r in regions:  # each reference's average colour only inside its own mask
                 avg = r["ref"].resize((1, 1), Image.LANCZOS).resize(im.size)
                 im = Image.composite(Image.blend(im, avg, 0.25 + 0.5 * r["scale"]), im, r["mask"])
+            for _ in range(5):  # simulate step progress so the UI tracking can be tested
+                time.sleep(0.15)
+                progress(steps / 5)
             out.append(im)
         return maps, out, seeds
 
@@ -150,6 +155,7 @@ def generate(src: Image.Image, prompt: str, negative: str, modes, n: int, seeds,
                  image=ctrl if multi else ctrl[0],
                  num_inference_steps=steps, guidance_scale=guidance,
                  controlnet_conditioning_scale=[control_scale] * len(ctrl) if multi else control_scale,
-                 generator=torch.Generator("cpu").manual_seed(int(sd)), **extra)
+                 generator=torch.Generator("cpu").manual_seed(int(sd)),
+                 callback_on_step_end=lambda _p, _i, _t, kw: (progress(1), kw)[1], **extra)
         images.append(r.images[0])
     return maps, images, seeds

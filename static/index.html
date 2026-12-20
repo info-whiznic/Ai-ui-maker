@@ -21,6 +21,12 @@ details{margin-top:12px;background:#12141a;border:1px solid #333845;border-radiu
 .slot.act{border-color:var(--c)}.slot .dot{width:14px;height:14px;border-radius:50%;background:var(--c)}.slot input[type=file]{font-size:11px}
 #ed{margin-bottom:16px;max-width:760px}#cv{width:100%;display:block;border-radius:10px;cursor:crosshair;touch-action:none;background:#000}.tools{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}
 .tools button{margin:0;width:auto}.tools .on{outline:2px solid #e0a458}
+#prog{position:sticky;top:0;z-index:5;background:#1c1f25;border:1px solid #2b2f38;border-radius:12px;padding:12px;margin-bottom:14px}
+.bar{height:10px;background:#12141a;border-radius:99px;overflow:hidden;margin:8px 0}.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#e0a458,#f2c77d);transition:width .3s}
+#prog .meta{display:flex;justify-content:space-between;font-size:13px;color:#9aa0ac;gap:8px;flex-wrap:wrap}#prog b{color:#e8e8ea}
+#hist{display:flex;gap:10px;overflow-x:auto;padding:4px 0 10px}.h{flex:0 0 150px;background:#1c1f25;border:1px solid #2b2f38;border-radius:10px;padding:6px;font-size:11px;color:#9aa0ac}
+.h img{width:100%;border-radius:6px;display:block;margin-bottom:4px}.h button{margin:4px 2px 0 0;width:auto;padding:3px 7px;font-size:11px}
+h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 </style></head><body>
 <aside>
 <h1>AI Facade Render Maker <span id="mock" class="badge" hidden>MOCK</span></h1>
@@ -48,12 +54,15 @@ details{margin-top:12px;background:#12141a;border:1px solid #333845;border-radiu
 <button id="go">Generate options</button>
 </aside>
 <main><div id="status">Upload a screenshot and press Generate.</div>
+<div id="prog" hidden><div class="meta"><span id="pstage"><b>Waiting…</b></span><span id="ppct"></span></div>
+<div class="bar"><i id="pbar"></i></div><div class="meta"><span id="peta"></span><span id="pcount"></span><button class="sec" id="pcancel" onclick="cancelJob()">Cancel</button></div></div>
 <div id="ed" hidden><div class="tools">
 <button class="sec on" id="tb" onclick="tool='brush';tl()">Brush</button><button class="sec" id="tr" onclick="tool='rect';tl()">Rectangle</button><button class="sec" id="te" onclick="tool='erase';tl()">Erase</button>
 <span style="font-size:12px;color:#9aa0ac">Size</span><input type="range" id="bs" min="5" max="120" value="40" style="width:110px">
 <button class="sec" onclick="clearSlot()">Clear area</button></div><canvas id="cv"></canvas>
 <div style="font-size:12px;color:#9aa0ac;margin-top:4px">Painting for: <b id="curslot"></b></div></div>
-<div id="input"></div><div class="pair" id="out"></div></main>
+<div id="input"></div><div class="pair" id="out"></div>
+<h2>History</h2><div id="hist"><span style="font-size:12px">No renders yet.</span></div></main>
 <script>
 const $=id=>document.getElementById(id);let sourceId="";
 fetch('/api/config').then(r=>r.json()).then(c=>{$('mock').hidden=!c.mock;$('neg').value=c.negative;window.ENG=c.engines;buildParts(c);
@@ -104,12 +113,38 @@ async function run(seedOverride,promptOverride,presetsOverride){
  fd.append('per_preset',$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());
  const rf=$('ref').files[0];if(rf&&!refId)fd.append('reference',rf);fd.append('use_ref',rf&&$('useref').checked?1:0);fd.append('ref_scale',$('rs').value);fd.append('steps',$('steps').value);
  fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);
- await addRegions(fd);$('go').disabled=true;$('status').textContent='Generating… (first run downloads models)';
+ await addRegions(fd);$('go').disabled=true;$('out').innerHTML='';
  try{const r=await fetch('/api/generate',{method:'POST',body:fd});if(!r.ok)throw new Error(await r.text());
-  const d=await r.json();sourceId=d.source_id;if($('ref').files[0])refId=true;$('status').textContent=`${d.options.length} options ready. Pick one, then "Refine" to keep its composition and change the prompt.`;
-  $('out').innerHTML=d.options.map(o=>`<figure><a href="${o.url}" target=_blank><img src="${o.url}"></a><figcaption><b>${o.label}</b> · seed ${o.seed}<br>
-  <button class=sec onclick="refine(${o.seed},'${o.preset}')">Refine this</button> <a class=sec style="color:#e0a458" href="${o.url}" download>Download</a></figcaption></figure>`).join('')}
+  const d=await r.json();sourceId=d.source_id;if($('ref').files[0])refId=true;await track(d.job_id)}
  catch(e){$('status').textContent='Error: '+e.message}finally{$('go').disabled=false}}
+let curJob=null;const fmt=t=>t>=60?Math.floor(t/60)+'m '+Math.round(t%60)+'s':Math.round(t)+'s';
+function cancelJob(){if(curJob)fetch(`/api/jobs/${curJob}/cancel`,{method:'POST'});$('pcancel').disabled=true}
+function cards(opts){return opts.map(o=>`<figure><a href="${o.url}" target=_blank><img src="${o.url}"></a><figcaption><b>${o.label}</b> · seed ${o.seed}<br>
+ <button class=sec onclick="refine(${o.seed},'${o.preset}')">Refine this</button> <a class=sec style="color:#e0a458" href="${o.url}" download>Download</a></figcaption></figure>`).join('')}
+async function track(id){curJob=id;$('prog').hidden=false;$('pcancel').disabled=false;let shown=0,t0=Date.now();
+ while(true){const j=await (await fetch('/api/jobs/'+id)).json();const pct=j.total?j.done/j.total:0;
+  $('pbar').style.width=(pct*100).toFixed(1)+'%';$('ppct').innerHTML=`<b>${(pct*100).toFixed(0)}%</b>`;
+  $('pstage').innerHTML=j.status==='queued'?`<b>Queued</b> · position ${j.queue_position}`:`<b>${j.stage}</b>`;
+  $('pcount').textContent=`${j.options.length} image(s) ready · step ${Math.round(j.done)}/${Math.round(j.total)}`;
+  $('peta').textContent=j.status==='running'?(pct>.03?`Elapsed ${fmt(j.elapsed)} · ~${fmt(j.elapsed/pct*(1-pct))} left`:`Elapsed ${fmt(j.elapsed)} (first run downloads models)`):(j.status==='queued'?'Waiting for the GPU…':`Took ${fmt(j.elapsed)}`);
+  if(j.options.length!==shown){shown=j.options.length;$('out').innerHTML=cards(j.options)}
+  if(['done','error','cancelled'].includes(j.status)){
+   $('status').textContent=j.status==='done'?`${j.options.length} options ready. Pick one, then "Refine" to keep its composition and change the prompt.`:j.status==='cancelled'?'Cancelled.':'Error: '+j.error;
+   $('pcancel').disabled=true;if(j.status==='error')$('pbar').style.background='#c0392b';else $('pbar').style.background='';
+   loadHist();return}
+  await new Promise(r=>setTimeout(r,600))}}
+let HIST=[];async function loadHist(){HIST=await (await fetch('/api/history')).json();
+ if(HIST.length)$('hist').innerHTML=HIST.map((h,i)=>`<div class=h><img src="${h.options[0].url}"><b>${h.settings.engine}</b> · ${h.options.length} img · ${h.seconds}s<br>${new Date(h.time*1000).toLocaleTimeString()}${h.status!=='done'?' ('+h.status+')':''}<br>
+  <button class=sec onclick="showHist(${i})">View</button><button class=sec onclick="applyHist(${i})">Apply settings</button></div>`).join('')}
+function showHist(i){const h=HIST[i];$('prog').hidden=true;$('out').innerHTML=cards(h.options);if(h.source_id)sourceId=h.source_id;$('status').textContent='Showing past render.'}
+function applyHist(i){const s=HIST[i].settings;$('prompt').value=s.prompt;$('neg').value=s.negative;$('per').value=s.per_preset;$('seed').value=s.seed;
+ $('engine').value=s.engine;setEng();if(s.steps)$('steps').value=s.steps;if(s.guidance)$('guid').value=s.guidance;$('modes').value=s.modes;$('cs').value=s.control_scale;$('csv').textContent=s.control_scale;
+ const ps=s.presets.split(',');document.querySelectorAll('#presets input').forEach(c=>c.checked=ps.includes(c.value));
+ try{const c=JSON.parse(s.custom||'{}');document.querySelectorAll('#extras input').forEach(x=>x.checked=(c.extras||[]).includes(x.value));
+  PARTS.forEach(([k])=>{const d=c[k]||{};$('t_'+k).value=d.texture||d.material||'';const cc=$('c_'+k);if(cc){cc.value=d.color||'#d2a679';cc.dataset.on=d.color?1:''}});
+  $('r_rail').value=c.railing||'';$('r_ground').value=c.ground||''}catch(e){}
+ window.scrollTo(0,0);$('status').textContent='Settings from that render applied. (Reference photos and painted regions are not stored; re-add them if used.)'}
+loadHist();
 function refine(seed,preset){$('seed').value=seed;$('per').value=1;window.scrollTo(0,0);
  $('status').textContent=`Seed ${seed} locked. Edit the prompt on the left and press Generate to re-render the same composition with changes.`;
  document.querySelectorAll('#presets input').forEach(i=>i.checked=i.value===preset)}

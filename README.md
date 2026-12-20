@@ -9,6 +9,7 @@ with **Stable Diffusion + ControlNet** (canny edges and/or depth keep the geomet
 - **Customize**: pick colour + texture for walls, soffit, frames, gate, side wall; railing and ground type; extras (car, people, plants, swing…). API: `custom` JSON field.
 - **Reference image**: upload a photo of a real material (stone, wood, plaster); IP-Adapter copies its look, ControlNet keeps the geometry. Strength slider 0-1.
 - **Regions**: paint up to 3 areas on your image (brush or rectangle) and give each its own reference photo and strength, e.g. stone on the front wall, wood on the gate. Uses IP-Adapter attention masks; overrides the single global reference. API: `ref_N` + `mask_N` (white = area) + `scale_N`, N=1..3.
+- **Live tracking**: renders run as background jobs with a progress bar, step count, ETA, queue position, live results and Cancel. A History strip keeps the last 50 renders (view them, or "Apply settings" to restore). API: `POST /api/generate` -> `job_id`, `GET /api/jobs/{id}`, `POST /api/jobs/{id}/cancel`, `GET /api/history`.
 - **Refine**: click "Refine this" on an option to lock its seed, edit the prompt, and re-render the same composition.
 
 ## Run
