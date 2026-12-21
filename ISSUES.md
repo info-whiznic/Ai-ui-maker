@@ -56,3 +56,11 @@ Issues: (1) a style alone overrides the input's own colours and materials; set c
 | 4 | Unrequested pool/car | **Clean result** negatives (pool, car, people, stray text, extra buildings), on by default | reduced |
 | 5 | Structure score drops when only materials change | New **Layout** score (coarse edges, wider tolerance): the three real renders score 87–100 while Structure says 42–78 | fixed (Structure kept as the strict number) |
 | 6 | CPU renders take 3.5–6 min | Estimated time under Generate (measured s/step after the first real render). Real speed-up needs a GPU / the Colab notebook | explained, not removable on CPU |
+
+## Round 6: items 2-5 from "What is pending?"
+| # | Item | Result |
+|---|---|---|
+| 2 | Name plate / gate lost automatically | **Not solved.** I tried auto-finding smoothed-away detail (edge density input vs render): it picked glass bottoms, a bush and the balcony door, not the plate/gate, so I removed it rather than ship it. Restore from original (paint the area) stays the fix. Next real step would be OCR/plate detection |
+| 3 | Glass-lock edge cases | Glass is now clipped to the sill of the nearest detected arch (no spill onto the bush). Small outer arches can still be missed |
+| 4 | Gold/orange wash, sky | Keep my colours now also pulls the sky toward the model's sky (60 % of the slider) and is **on at 60 % by default**. On the SketchUp render the orange wash is gone and the sky is blue again; the apartment's gold trim remains (it is trim, not a wash) |
+| 5 | Massing structure 78.3 -> 73.5 | Looked at it: layout is unchanged (100). The new render has a darker sky, a concrete lawn and more ground texture, i.e. normal run-to-run variation (about ±5 on this score) from the changed prompt, not a defect |

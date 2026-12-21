@@ -443,7 +443,7 @@ def reflect_glass(img, hull, sky=(150, 185, 225), strength=0.35, frame=True):
     return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
 
 
-def colour_lock(out, src, strength=0.85, sky_mask=None):
+def colour_lock(out, src, strength=0.85, sky_mask=None, sky_strength=0.0):
     """Put the INPUT model's own colours back onto a render: keep the render's lightness/detail (L) but pull the
     chroma (a,b) toward the input's locally-averaged chroma. Sky is left to the render. Returns an RGB image."""
     out = out.convert("RGB")
@@ -457,7 +457,8 @@ def colour_lock(out, src, strength=0.85, sky_mask=None):
     try:
         sk = sky_mask if sky_mask is not None else segment.auto_sky(src)[0]
         sk = np.array(sk.resize((W, H), Image.BILINEAR), np.float32) / 255.0
-        w *= 1.0 - cv2.GaussianBlur(sk, (0, 0), 3)
+        sk = cv2.GaussianBlur(sk, (0, 0), 3)
+        w = w * (1.0 - sk) + sky_strength * sk          # sky: the render's own unless asked to follow the model's sky
     except Exception:
         pass
     # near-grey input pixels (white/glass) carry little colour information: do not push the render toward grey there
@@ -528,6 +529,8 @@ def _wood_in_openings(out, boxes):
         cols = np.nonzero(comp[rows.min():rows.max() + 1].sum(0) >= 0.25 * (rows.max() - rows.min() + 1))[0]
         if len(cols) < 4: continue
         cx0, cx1, ty, by = cols.min(), cols.max() + 1, y, rows.max() + 1
+        near = min(boxes, key=lambda b: abs((b[0] + b[2] / 2) - (cx0 + cx1) / 2))
+        by = int(min(by, near[1] + 1.08 * near[3]))      # never below the sill of the nearest detected arch
         hulls.append(pointed_arch((H, W), cx0, cx1, ty, ty + 0.4 * (by - ty), by))
     return hulls
 

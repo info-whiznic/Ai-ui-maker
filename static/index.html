@@ -154,7 +154,7 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 <div class="row"><div><label>Steps</label><input type="number" id="steps" value="28"></div><div><label>Guidance</label><input type="number" id="guid" value="7.5" step=".5"></div></div>
 <label>Structure strength <span id="csv">1.0</span></label><input type="range" id="cs" min="0.3" max="1.5" step=".05" value="1" style="width:100%">
 <label>Negative prompt</label><textarea id="neg"></textarea></div>
-<label title="Pulls the render's colours back toward your model's own colours (brick, gate, walls) so the style does not repaint everything">Keep my model's colours <span id="kcv">0</span>%</label><input type="range" id="kc" min="0" max="100" step="5" value="0" style="width:100%" oninput="$('kcv').textContent=this.value;estTime()">
+<label title="Pulls the render's colours back toward your model's own colours (brick, gate, walls) so the style does not repaint everything">Keep my model's colours <span id="kcv">60</span>%</label><input type="range" id="kc" min="0" max="100" step="5" value="60" style="width:100%" oninput="$('kcv').textContent=this.value;estTime()">
 <label style="display:flex;gap:6px;align-items:center" title="Adds negatives: no wooden doors on windows, no pools, cars, people or stray text"><input type="checkbox" id="clean" checked> Clean result (no pools, cars, wooden-door glass)</label>
 <label style="display:flex;gap:6px;align-items:center" title="If the model has glass arches or windows and the AI paints wooden doors there, they are redrawn as dark reflective glass"><input type="checkbox" id="glk" checked> Keep glass arches as glass</label>
 <div id="est" style="font-size:12px;color:#9aa0ac;margin:4px 0"></div>

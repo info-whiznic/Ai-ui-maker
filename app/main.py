@@ -286,7 +286,7 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
                     im, sd = imgs[0], used[0]
                     kc = job.get("opts", {}).get("keep_colors", 0)
                     if kc > 0:
-                        im = finishmod.colour_lock(im, src, kc)
+                        im = finishmod.colour_lock(im, src, kc, sky_strength=kc * 0.6)
                     glass_n = 0
                     if job.get("opts", {}).get("glass_lock") and not pipeline.MOCK:
                         im, glass_n = finishmod.glass_lock(im, src)
