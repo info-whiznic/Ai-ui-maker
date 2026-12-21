@@ -5,6 +5,8 @@
 <script>
 /* Split hosting: this page on a static host (e.g. Vercel), the GPU backend elsewhere. A service worker forwards /api, /outputs
    and /review to APP_CONFIG.apiBase with the login token, so the rest of the page needs no changes. */
+/* before sign-in the page's start-up calls get 401: park them (the page reloads after sign-in) so nothing throws */
+(function(){const f=window.fetch;window.fetch=async function(...a){const r=await f.apply(this,a);const u=String(a[0]&&a[0].url||a[0]);if(r.status===401&&/\/api\//.test(u)&&!/\/api\/(login|signup)/.test(u)&&!window.__signedIn)return new Promise(()=>{});return r}})();
 window.APP_BASE=((window.APP_CONFIG||{}).apiBase||'').replace(/\/$/,'');
 window.APP_READY=(async()=>{
  const base=window.APP_BASE;
@@ -14,18 +16,30 @@ window.APP_READY=(async()=>{
   if(!navigator.serviceWorker.controller){if(!sessionStorage.getItem('swReload')){sessionStorage.setItem('swReload','1');location.reload();await new Promise(()=>{})}}
  }
  try{const r=await fetch('/api/auth_required');const d=await r.json();
-  if(d.required&&!d.authed&&window.APP_BASE){await new Promise(res=>{document.addEventListener('DOMContentLoaded',()=>showLogin(res));if(document.readyState!=='loading')showLogin(res)})}}catch(e){}
+  window.__signedIn=!!d.authed;if(d.required&&!d.authed&&(window.APP_BASE||d.accounts)){await new Promise(res=>{document.addEventListener('DOMContentLoaded',()=>showLogin(res,d));if(document.readyState!=='loading')showLogin(res,d)})}}catch(e){}
 })();
-function showLogin(done){
- if(document.getElementById('loginov'))return;
+function showLogin(done,info){
+ if(document.getElementById('loginov'))return;info=info||{};const acc=!!info.accounts;let signup=false;
  const o=document.createElement('div');o.id='loginov';o.style.cssText='position:fixed;inset:0;background:#0f1115;z-index:99999;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif';
- o.innerHTML='<form style="background:#1b1e25;padding:28px;border-radius:12px;width:min(340px,90vw);color:#e8e8e8"><h3 style="margin:0 0 6px">AI Facade Render Maker</h3><div style="color:#9aa0ac;font-size:13px;margin-bottom:12px">Enter the password to continue.</div><input type="password" id="lpw" autofocus placeholder="Password" style="width:100%;padding:10px;border-radius:8px;border:1px solid #3a3f4b;background:#0f1115;color:#fff"><div id="lerr" style="color:#ff7b7b;font-size:13px;min-height:18px;margin:6px 0"></div><button style="width:100%;padding:10px;border:0;border-radius:8px;background:#e0a458;color:#111;font-weight:600;cursor:pointer">Sign in</button></form>';
- document.body.appendChild(o);
- o.querySelector('form').onsubmit=async ev=>{ev.preventDefault();const fd=new FormData();fd.append('password',document.getElementById('lpw').value);
-  try{const r=await fetch('/api/login',{method:'POST',body:fd});const d=await r.json();if(!r.ok){document.getElementById('lerr').textContent=d.detail||'Wrong password';return}
-   if(window.APP_BASE&&navigator.serviceWorker.controller){await new Promise(ok=>{navigator.serviceWorker.addEventListener('message',m=>{if(m.data&&m.data.type==='token-saved')ok()},{once:true});navigator.serviceWorker.controller.postMessage({type:'token',token:d.token})})}
-   else{localStorage.setItem('authToken',d.token)}
-   location.reload()}catch(e){document.getElementById('lerr').textContent='Cannot reach the server.'}}}
+ const inp='width:100%;padding:10px;border-radius:8px;border:1px solid #3a3f4b;background:#0f1115;color:#fff;margin-bottom:8px';
+ const draw=()=>{o.innerHTML='<form style="background:#1b1e25;padding:28px;border-radius:12px;width:min(360px,90vw);color:#e8e8e8"><h3 style="margin:0 0 6px">AI Facade Render Maker</h3><div style="color:#9aa0ac;font-size:13px;margin-bottom:12px">'+
+  (acc?(signup?'Create your account.':'Sign in to continue.'):'Enter the password to continue.')+'</div>'+
+  (acc?'<input type="email" id="lem" autocomplete="email" placeholder="Email" required style="'+inp+'">':'')+
+  '<input type="password" id="lpw" autocomplete="'+(signup?'new-password':'current-password')+'" placeholder="Password'+(signup?' (8+ characters)':'')+'" required style="'+inp+'">'+
+  (signup?'<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;color:#c5c9d2;margin:4px 0 8px"><input type="checkbox" id="lterms" style="margin-top:2px"><span>I have read and accept the <a href="/terms" target="_blank" style="color:#e0a458">terms of use</a> (model licences, who owns the results).</span></label>':'')+
+  '<div id="lerr" style="color:#ff7b7b;font-size:13px;min-height:18px;margin:6px 0"></div><button style="width:100%;padding:10px;border:0;border-radius:8px;background:#e0a458;color:#111;font-weight:600;cursor:pointer">'+(signup?'Create account':'Sign in')+'</button>'+
+  (acc&&info.signup?'<div style="text-align:center;margin-top:12px;font-size:13px"><a href="#" id="lsw" style="color:#e0a458">'+(signup?'I already have an account':'Create an account')+'</a></div>':'')+'</form>';
+  const sw=o.querySelector('#lsw');if(sw)sw.onclick=e=>{e.preventDefault();signup=!signup;draw()};
+  o.querySelector('form').onsubmit=async ev=>{ev.preventDefault();const err=document.getElementById('lerr');err.textContent='';
+   const fd=new FormData();fd.append('password',document.getElementById('lpw').value);
+   if(acc)fd.append('email',document.getElementById('lem').value);
+   if(signup){if(!document.getElementById('lterms').checked){err.textContent='Please accept the terms of use.';return}fd.append('accept_terms','1')}
+   try{const r=await fetch(signup?'/api/signup':'/api/login',{method:'POST',body:fd});let d={};try{d=await r.json()}catch(e){}
+    if(!r.ok){err.textContent=(typeof d.detail==='string'?d.detail:'')||(acc?'Wrong email or password':'Wrong password');return}
+    if(window.APP_BASE&&navigator.serviceWorker.controller){await new Promise(ok=>{navigator.serviceWorker.addEventListener('message',m=>{if(m.data&&m.data.type==='token-saved')ok()},{once:true});navigator.serviceWorker.controller.postMessage({type:'token',token:d.token})})}
+    else{localStorage.setItem('authToken',d.token)}
+    location.reload()}catch(e){err.textContent='Cannot reach the server.'}}};
+ draw();document.body.appendChild(o);}
 </script>
 <style>
 *{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:#14161a;color:#e8e8ea;display:grid;grid-template-columns:340px 1fr;min-height:100vh}
@@ -609,4 +623,31 @@ document.addEventListener('drop',e=>{e.preventDefault();document.body.classList.
 document.addEventListener('paste',e=>{const it=[...(e.clipboardData?.items||[])].find(i=>i.type.startsWith('image/'));if(it)takeFile(it.getAsFile())});
 document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&!$('go').disabled)run()});
 </script><div id="modal" onclick="if(event.target.id==='modal')closeModal()"><div id="mbox"></div></div>
+<script>
+/* Accounts: usage chip (plan, AI images left, upgrade, sign out) and a clear message when the monthly allowance is used up. */
+(function(){
+ const _f=window.fetch;
+ window.fetch=async function(...a){const r=await _f.apply(this,a);
+  if(r.status===402){r.clone().json().then(d=>{acctNote(d.detail||'Monthly allowance used up.',true);acctRefresh()}).catch(()=>{})}
+  if(r.ok&&/\/api\/(generate|inpaint|preserve)/.test(String(a[0]&&a[0].url||a[0])))setTimeout(acctRefresh,500);
+  return r};
+ function acctNote(t,warn){let n=document.getElementById('acctnote');if(!n){n=document.createElement('div');n.id='acctnote';n.style.cssText='position:fixed;right:16px;bottom:16px;max-width:360px;padding:12px 14px;border-radius:10px;z-index:9999;font-size:13px;cursor:pointer';n.onclick=()=>n.remove();document.body.appendChild(n)}
+  n.style.background=warn?'#5a1f1f':'#1b3a2a';n.style.color='#fff';n.textContent=t;setTimeout(()=>n&&n.remove(),12000)}
+ async function acctRefresh(){
+  let m;try{const r=await _f('/api/me');if(!r.ok)return;m=await r.json()}catch(e){return}
+  let c=document.getElementById('acct');
+  if(!c){c=document.createElement('div');c.id='acct';c.style.cssText='position:fixed;top:10px;right:12px;z-index:9000;background:#1c1f25;border:1px solid #333845;border-radius:99px;padding:5px 12px;font-size:12px;color:#c5c9d2;display:flex;gap:10px;align-items:center';document.body.appendChild(c)}
+  const left=m.remaining===null?'unlimited':m.remaining+' of '+m.limit+' AI images left';
+  c.innerHTML='<span title="'+m.email+'"><b>'+m.plan_label+'</b> · '+left+'</span>'+(m.billing&&m.plan==='free'?'<a href="#" id="acup" style="color:#e0a458">Upgrade</a>':'')+'<a href="#" id="aclo" style="color:#9aa0ac">Sign out</a>';
+  const up=document.getElementById('acup');if(up)up.onclick=async e=>{e.preventDefault();const pl=Object.keys(m.plans).filter(k=>k!=='free');const pick=pl.length>1?prompt('Plan? '+pl.join(' / '),pl[0]):pl[0];if(!pick)return;const fd=new FormData();fd.append('plan',pick);const r=await _f('/api/billing/checkout',{method:'POST',body:fd});const d=await r.json();if(r.ok&&d.url)location.href=d.url;else acctNote(d.detail||'Billing is not available.',true)};
+  document.getElementById('aclo').onclick=async e=>{e.preventDefault();await _f('/api/logout',{method:'POST'});localStorage.removeItem('authToken');
+   if(window.APP_BASE&&navigator.serviceWorker.controller){navigator.serviceWorker.controller.postMessage({type:'token',token:''})}
+   location.reload()};
+ }
+ window.acctRefresh=acctRefresh;
+ (window.APP_READY||Promise.resolve()).then(acctRefresh);
+ setInterval(acctRefresh,60000);
+ if(/billing=success/.test(location.search))setTimeout(()=>acctNote('Thanks! Your plan updates in a moment.'),800);
+})();
+</script>
 </body></html>

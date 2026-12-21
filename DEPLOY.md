@@ -47,7 +47,7 @@ Client review links are built on the GPU host's address, so customers open them 
 
 ## Limits to know
 - One GPU worker handles one render at a time (others queue). Several containers would need a shared queue and database: not built.
-- One shared password, no per-user accounts, billing or usage limits yet.
+- Per-user accounts: set `ACCOUNTS=1` (+ `SESSION_SECRET`). People sign up with email + password and accept `/terms`; set `ALLOW_SIGNUP=0` to close sign-up, `ADMIN_EMAILS=a@b.c` for admins (unlimited, can change plans). Free 15 / Pro 300 / Studio 1500 AI images a month (`PLANS_JSON` to change). Stripe (`STRIPE_SECRET_KEY`, `STRIPE_PRICE_PRO`, `STRIPE_WEBHOOK_SECRET`, `PUBLIC_APP_URL`) is written but not tested against live Stripe.
 - Job and project data live on the GPU host's volume, not in Vercel.
 - Service workers need https (or localhost) and a current browser.
 - Cost and speed per image are unmeasured until it runs on a real GPU.

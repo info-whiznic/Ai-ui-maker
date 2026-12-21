@@ -38,8 +38,8 @@ Scoring: **2** = done and tested · **1** = partly done / works but not proven o
 | D2 | Export (PNG, PDF sheet, deck, spec, client review links) | 2 | |
 | D3 | Projects / history / favourites | 2 | Stored locally in browser + outputs folder |
 | D4 | SketchUp hand-off | 1 | Export scripts written, never run in SketchUp |
-| D5 | User accounts / per-customer data | 0 | Only one shared APP_PASSWORD |
-| D6 | Billing / usage limits | 0 | |
+| D5 | User accounts / per-customer data | 1 | Email+password accounts, separate data per user, sign-in/sign-up screen with terms tick-box, plan/usage chip (mock-tested; no password reset yet) |
+| D6 | Billing / usage limits | 1 | Monthly AI-image limits per plan with refunds; Stripe checkout/webhook written but not tried live |
 | D7 | Upload size limit | 2 | `MAX_UPLOAD_MB` |
 
 ## E. Reliability, security, legal
