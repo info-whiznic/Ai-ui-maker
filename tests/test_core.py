@@ -1300,3 +1300,15 @@ def test_grade_sky_recolours_blue_ai_sky_to_golden():
     assert g[110, 100, 0] > g[110, 100, 2]                 # near the horizon: warm (red above blue)
     assert (g[150] == np.array(blue)[150]).all()           # outside the mask untouched
     d = np.array(preserve.grade_sky(blue, m, "day")); assert d[10, 100, 2] > d[10, 100, 0]   # day stays blue
+
+
+def test_suggest_parts_endpoint_uses_detector(client, monkeypatch):
+    import io
+    from app import parts
+    monkeypatch.setattr(parts, "suggest", lambda im: [{"kind": "gate", "box": [100, 600, 200, 300], "score": 0.9},
+                                                      {"kind": "plate", "box": [20, 700, 60, 40], "score": 0.8}])
+    b = io.BytesIO(); _building_img().save(b, "PNG")
+    sid = client.post("/api/walkthrough", files={"image": ("a.png", b.getvalue(), "image/png")}, data={"seconds": "2", "width": "480"}).json()["source_id"]
+    d = client.post("/api/suggest_parts", data={"source_id": sid}).json()
+    assert [p["kind"] for p in d["parts"]] == ["gate", "plate"] and abs(d["parts"][0]["rel"][0] - 100 / 900) < 1e-6
+    assert client.post("/api/suggest_parts", data={"source_id": "nope"}).status_code == 400

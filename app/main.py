@@ -1055,6 +1055,26 @@ def api_walkthrough(image: UploadFile = File(None), source_id: str = Form(""), l
             "mp4": f"/outputs/{name}.mp4" if ".mp4" in made else None, "looks": wanted}
 
 
+@app.post("/api/suggest_parts")
+def api_suggest_parts(source_id: str = Form(...)):
+    """Where the gate and the name plate probably are on this model (CLIP scoring, a few seconds on CPU). A suggestion to confirm."""
+    from . import parts
+    sid = Path(source_id).name
+    f = OUT / f"{sid}_crop.png"
+    if not f.exists():
+        f = OUT / f"{sid}_input.png"
+    if not f.exists():
+        raise HTTPException(400, "Unknown model. Generate or Preserve once first.")
+    img = Image.open(f).convert("RGB"); W, H = img.size
+    try:
+        found = parts.suggest(img)
+    except Exception as e:
+        raise HTTPException(503, f"Could not load the detection model ({str(e)[:120]}). It needs internet once to download.")
+    for p_ in found:
+        x, y, w, h = p_["box"]; p_["rel"] = [x / W, y / H, w / W, h / H]
+    return {"parts": found, "width": W, "height": H}
+
+
 @app.post("/api/protect")
 async def api_protect(source_id: str = Form(...), kind: str = Form("exact"), mask: UploadFile = File(...), append: int = Form(1)):
     """Remember an area of your model (name plate, gate, trim colour) so every later render keeps it."""

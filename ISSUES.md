@@ -118,3 +118,9 @@ Still open:
 - Arch count on the apartment is 3, though more arches are visible; glass lighting covers only those found.
 - Tilt not found on the wide SketchUp screenshot once dimmed (building is a small part of the frame); perspective sketches (massing) give no tilt at all, which is right.
 - Massing sketch input: Preserve at "night" keeps 0.9 % of pixels because a white building is turned dark grey. It is what a night look should do, but it is a strong change.
+
+## Gate and name-plate suggestion (round 9, item 8)
+- Two edge/colour heuristics failed on all 4 test pictures (picked jali panels, bushes, stair lines). Replaced by CLIP (`openai/clip-vit-base-patch32`, MIT) scoring windows over the ground-floor band: `app/parts.py`, `/api/suggest_parts`, button "Suggest gate & name plate" in the Protect panel (paints the areas; the user checks and presses Protect).
+- Results: SketchUp "Sweet Home": gate right, plate right (box slightly tall). Moliya render: plate right (box a bit wide), gate found (box grown to the whole door; not re-checked after the last size cap). Apartment: left arched door as "gate", the small house-number plate as "plate" (both plausible). Massing sketch: nothing suggested (correct).
+- ~15-20 s per picture on CPU (about 60 s with the model's first load); needs internet once to download the ~600 MB model. Not tested on GPU. Always a suggestion: the plate often has a box bigger than the lettering.
+- The browser button was only checked for loading without errors in mock mode (the model is not run there); the paint-on-canvas step has not been clicked through.
