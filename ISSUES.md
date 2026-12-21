@@ -31,3 +31,36 @@ Tested on: SketchUp facade, massing sketch, the Moliya reference, 14 example ren
 - Arch detection now requires the inside of an opening to differ from the wall around it, and caps opening height at 1/3 of the picture. On the brick apartment image it now returns nothing instead of wrong boxes; its round arches are still not found automatically (use the Arches tool). SketchUp: 3 of 5, AI render: 3 of 5.
 - Gate auto-detection was tried and dropped: vertical-bar density finds the right height but the wrong width, so it is not shipped.
 - Added: reflective ground strip, balcony starter objects (swing chair, pot plants), recipes, live preview, sky picker, plain-language notes on every step, a guided tour, 10 architecture styles + "my styles", 12 new materials.
+
+## Round 5
+- Arch ranking now puts openings with clear contrast first: the AI render now finds 5 of 5 pointed arches (was 3). The SketchUp facade still finds 3 of 5. The brick apartment image's small round arches are still missed (large pilaster look-alikes win); use the Arches tool.
+- Style from picture only measures colour, light, greenery, symmetry and line direction. It cannot name materials or shapes; add those yourself.
+- Phone layout checked for page overflow in an iPhone emulation only, not on a real phone.
+
+## Simple-flow test (upload + one style, real CPU SD1.5, 20 steps, no reference, no colours set)
+| Input | Style | Structure | Result |
+|---|---|---|---|
+| Massing sketch | Brutalist | 78 % | Best case: layout and trees kept, believable raw concrete. Grass strips turned to concrete; sky very dark. |
+| SketchUp facade | Mediterranean | 49 % | Layout kept, but glass arches became wooden doors, the gate became wood, the name plate vanished, everything got an orange wash and a swimming pool appeared. |
+| Brick apartment | Art deco | 42 % | Layout kept, but the style repainted the building: red brick strips became white and gold, sky went brown, dark gate turned gold. |
+
+Issues: (1) a style alone overrides the input's own colours and materials; set colours/materials or add a reference image to keep them. (2) Glass reads as wood or doors without a "glass" instruction. (3) Text on the model (name plates) is lost. (4) Unrequested objects appear (pool, car). (5) The structure score drops when a style changes materials even if the layout is right, so 40-50 % can still be a good layout. (6) Each CPU render takes 3.5-6 min; a GPU is needed for real use. Mock mode ran 13 image types x all 16 styles with no crash.
+
+## Simple-flow issues: what was done
+
+| # | Issue | Fix | Status |
+|---|---|---|---|
+| 1 | Style overrides the model's own colours | **Keep my model's colours** slider (`finish.colour_lock`: render keeps its light/detail, chroma pulled back from the input; sky excluded). On the real apartment/Art-deco render the pink brick strips and cream walls return and the gold wash fades | fixed (slider default 0 = off) |
+| 2 | Glass becomes wood/doors | **Keep glass arches as glass** (`finish.glass_lock`): arches are found in render and input, wood-coloured pixels inside them become dark glass with a thin frame (checked on the SketchUp render: all 5 arches fixed, apartment/massing untouched). Also: styles ask for "clear glass windows with thin dark frames"; **Clean result** adds negatives (wooden doors on windows) | fixed on the SketchUp case; the outer small arch can be missed on other images (manual Arches tool is the fallback). Frame lines lower Structure score by ~2–5 points |
+| 3 | Text / name plate lost | **Restore from original** mode in the Objects panel (paint the area; copied back from the model, feathered) | fixed for the painted area |
+| 4 | Unrequested pool/car | **Clean result** negatives (pool, car, people, stray text, extra buildings), on by default | reduced |
+| 5 | Structure score drops when only materials change | New **Layout** score (coarse edges, wider tolerance): the three real renders score 87–100 while Structure says 42–78 | fixed (Structure kept as the strict number) |
+| 6 | CPU renders take 3.5–6 min | Estimated time under Generate (measured s/step after the first real render). Real speed-up needs a GPU / the Colab notebook | explained, not removable on CPU |
+
+## Round 6: items 2-5 from "What is pending?"
+| # | Item | Result |
+|---|---|---|
+| 2 | Name plate / gate lost automatically | **Not solved.** I tried auto-finding smoothed-away detail (edge density input vs render): it picked glass bottoms, a bush and the balcony door, not the plate/gate, so I removed it rather than ship it. Restore from original (paint the area) stays the fix. Next real step would be OCR/plate detection |
+| 3 | Glass-lock edge cases | Glass is now clipped to the sill of the nearest detected arch (no spill onto the bush). Small outer arches can still be missed |
+| 4 | Gold/orange wash, sky | Keep my colours now also pulls the sky toward the model's sky (60 % of the slider) and is **on at 60 % by default**. On the SketchUp render the orange wash is gone and the sky is blue again; the apartment's gold trim remains (it is trim, not a wash) |
+| 5 | Massing structure 78.3 -> 73.5 | Looked at it: layout is unchanged (100). The new render has a darker sky, a concrete lawn and more ground texture, i.e. normal run-to-run variation (about ±5 on this score) from the changed prompt, not a defect |

@@ -774,3 +774,113 @@ def test_texture_colour_adjust(client):
     r = client.post("/api/apply_texture", data={"source": f"/outputs/{name}", "material_id": "brick_red", "hue": 90, "sat": 1.3, "bright": 1.1, "tint": "#2f6f73", "tint_strength": 0.5},
                     files={"mask": ("m.png", _png(m), "image/png")})
     assert r.status_code == 200 and _wait(client, r.json()["job_id"])["status"] == "done"
+
+
+def test_reflect_glass_keeps_detail():
+    from app import finish
+    a = np.full((200, 200, 3), 200, np.uint8); a[:, 90:110] = (30, 30, 30)                 # a dark "mullion" behind the glass
+    hull = finish.pointed_arch((200, 200), 60, 140, 20, 80, 180)
+    ref_out = np.array(finish.reflect_glass(Image.fromarray(a), hull)); dark_out = np.array(finish.dark_glass(Image.fromarray(a), hull))
+    assert ref_out[100, 100].sum() < ref_out[100, 70].sum() - 60            # bar still visible behind reflection
+    assert ref_out[100, 70].sum() > dark_out[100, 70].sum() + 80            # much lighter than dark glass
+    assert (ref_out[190, 10] == 200).all()
+
+
+def test_gate_plate_and_glass_style(client):
+    from app import main
+    img = Image.new("RGB", (300, 400), (200, 190, 180)); name = "gp_test.png"; img.save(main.OUT / name)
+    src = f"/outputs/{name}"; ref = Image.new("RGB", (100, 100), (60, 60, 200)); files = {"reference": ("r.png", _png(ref), "image/png")}
+    d = client.post("/api/match_preview", data={"source": src, "swap_sky": 0, "foliage": 0, "grade": 0, "gate_box": "[80,250,140,120]", "gate_ref_box": "[0.1,0.1,0.9,0.9]",
+                                                "plate_box": "[10,250,50,60]", "plate_text": "Hi", "glass_style": "reflect"}, files=files).json()
+    assert "gate pasted from the reference" in d["steps"] and "name plate text" in d["steps"]
+    pv = Image.open(main.OUT / d["url"].split("/")[-1]).convert("RGB"); k = pv.width / 300
+    assert pv.getpixel((int(150 * k), int(310 * k)))[2] > 120                 # gate area now blueish
+    assert client.post("/api/match_preview", data={"source": src, "glass_style": "bogus"}, files=files).status_code == 400
+    d2 = client.post("/api/match_preview", data={"source": src, "swap_sky": 0, "foliage": 0, "grade": 0, "gate_box": "[80,250,140,120]"}, files=files).json()
+    assert any("Gate" in n for n in d2["notes"])
+
+
+def test_place_spots_and_style_from_image(client):
+    from app import main, presets
+    img = Image.new("RGB", (400, 400), (210, 200, 190)); name = "spots_test.png"; img.save(main.OUT / name)
+    lib = client.post("/api/library/starter"); assert lib.status_code == 200
+    items = client.get("/api/library").json(); swing = next(i for i in items if i["name"] == "Swing chair")
+    r = client.post("/api/place_spots", data={"source": f"/outputs/{name}", "library_id": swing["id"], "spots": "[[0.3,0.8,0.3],[0.7,0.8,0.3]]"})
+    assert r.status_code == 200
+    j = _wait(client, r.json()["job_id"]); assert j["status"] == "done"
+    out = Image.open(main.OUT / j["options"][0]["url"].split("/")[-1]).convert("RGB")
+    d = np.abs(np.array(out).astype(int) - np.array([210, 200, 190])).sum(2)
+    assert (d[200:330, 80:160] > 30).sum() > 300 and (d[200:330, 240:320] > 30).sum() > 300 and (d[:100] > 30).sum() == 0     # both spots, nothing elsewhere
+    assert client.post("/api/place_spots", data={"source": f"/outputs/{name}", "library_id": swing["id"], "spots": "[]"}).status_code == 400
+    sty = Image.new("RGB", (300, 300), (60, 120, 200)); ImageDraw.Draw(sty).rectangle((60, 100, 240, 300), fill=(196, 120, 80))
+    d = client.post("/api/style_from_image", files={"image": ("s.png", _png(sty), "image/png")}).json()
+    assert "sky" in d["prompt"] and len(d["palette"]) >= 2 and "terracotta" in d["prompt"].lower() or "brown" in d["prompt"].lower() or "orange" in d["prompt"].lower()
+
+
+def test_style_from_board(client):
+    def pic(wall):
+        im = Image.new("RGB", (300, 300), (70, 130, 210)); ImageDraw.Draw(im).rectangle((60, 90, 240, 300), fill=wall); return _png(im)
+    files = [("images", ("a.png", pic((200, 150, 110)), "image/png")), ("images", ("b.png", pic((205, 155, 115)), "image/png")), ("images", ("c.png", pic((60, 160, 90)), "image/png"))]
+    d = client.post("/api/style_from_board", files=files).json()
+    assert d["count"] == 3 and 0 <= d["best_index"] < 3 and d["best_index"] in (0, 1) and "sky" in d["prompt"]      # the odd green one is not "typical"
+    assert client.post("/api/style_from_board", files=files[:1]).status_code == 400
+
+
+def test_colour_lock_restores_input_colours():
+    import numpy as np
+    from PIL import Image
+    from app import finish
+    src = Image.new("RGB", (200, 200), (150, 60, 40))           # brick red input
+    out = Image.new("RGB", (200, 200), (235, 235, 235))         # style turned it white
+    r = np.array(finish.colour_lock(out, src, 1.0, sky_mask=Image.new("L", (200, 200), 0))).astype(int)
+    assert r[100, 100, 0] - r[100, 100, 2] > 25                  # red cast is back
+
+
+def test_restore_and_layout_and_generate_options(client=None):
+    import io, numpy as np
+    from PIL import Image
+    from app import finish, scoring
+    src = Image.new("RGB", (120, 120), (200, 200, 200)); src.paste((20, 20, 20), (40, 40, 80, 80))
+    out = Image.new("RGB", (120, 120), (90, 90, 200))
+    m = Image.new("L", (120, 120), 0); m.paste(255, (30, 30, 90, 90))
+    r = finish.restore_from_original(out, src, m, 0)
+    assert tuple(r.getpixel((60, 60))) == (20, 20, 20) and tuple(r.getpixel((5, 5))) == (90, 90, 200)
+    assert scoring.layout_score(src, src) > 85
+
+
+def test_generate_accepts_keep_colors_and_reports_layout():
+    import os, io, time
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    from app.main import app
+    c = TestClient(app)
+    b = io.BytesIO(); Image.new("RGB", (256, 256), (180, 90, 60)).save(b, "PNG")
+    r = c.post("/api/generate", files={"image": ("a.png", b.getvalue(), "image/png")},
+               data={"presets": "dusk", "keep_colors": "0.8", "clean": "1", "autocrop": "0", "upscale": "0"})
+    assert r.status_code == 200
+    jid = r.json()["job_id"]
+    for _ in range(100):
+        j = c.get(f"/api/jobs/{jid}").json()
+        if j["status"] in ("done", "error"):
+            break
+        time.sleep(0.2)
+    assert j["status"] == "done" and j["options"][0]["layout"] is not None
+    assert "sec_per_step" in c.get("/api/config").json()
+
+
+def test_glass_lock_wood_arches_become_glass():
+    import numpy as np
+    from PIL import Image
+    from app import finish
+    im = Image.new("RGB", (400, 400), (235, 190, 130)); a = np.array(im)
+    for x in (80, 170, 260):                       # three brown wooden arches
+        a[finish.pointed_arch((400, 400), x, x + 60, 120, 190, 330) > 0] = (95, 55, 35)
+    wood = Image.fromarray(a)
+    hulls = finish._wood_in_openings(wood, [(80, 120, 60, 210), (170, 120, 60, 210), (260, 120, 60, 210)])
+    assert len(hulls) == 3
+    out = wood
+    for h in hulls:
+        out = finish.dark_glass(out, h)
+    c = np.array(out)[260, 110]
+    assert c.astype(int).sum() < 330 and abs(int(c[0]) - int(c[2])) < 40      # dark, blue-grey, not brown
+    assert finish.glass_lock(Image.new("RGB", (200, 200), (200, 200, 200)), Image.new("RGB", (200, 200), (200, 200, 200)))[1] == 0

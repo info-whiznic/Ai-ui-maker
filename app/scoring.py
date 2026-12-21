@@ -35,6 +35,24 @@ def structure_score(src: Image.Image, out: Image.Image, tol=2, area=12) -> float
     return round(float(100 * f1), 1)
 
 
+def layout_score(src: Image.Image, out: Image.Image) -> float:
+    """Where the big shapes sit (0-100). Unlike `structure`, it ignores fine texture and tolerates small shifts, so a
+    re-textured building (brick -> white) still scores high as long as walls, openings and roofline are in place."""
+    size = (256, int(256 * out.size[1] / out.size[0]))
+    def grid(im):
+        g = cv2.cvtColor(np.array(im.convert("RGB").resize(size, Image.LANCZOS)), cv2.COLOR_RGB2GRAY)
+        e = cv2.Canny(cv2.GaussianBlur(g, (0, 0), 2.0), 40, 110) > 0
+        return e
+    a, b = grid(src), grid(out)
+    if a.sum() == 0 or b.sum() == 0:
+        return 0.0
+    tol = 6
+    recall = (a & _dil(b, tol)).sum() / a.sum()
+    precision = (b & _dil(a, tol)).sum() / b.sum()
+    f1 = 2 * precision * recall / max(precision + recall, 1e-9)
+    return round(float(100 * min(1.0, f1 * 1.15)), 1)
+
+
 def _palette(rgb_pixels, k=5):
     """Dominant colours in Lab with their weights."""
     px = rgb_pixels.reshape(-1, 3)

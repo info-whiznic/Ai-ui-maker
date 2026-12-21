@@ -4,11 +4,11 @@ from fastapi import FastAPI, File, Form, UploadFile, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter
 
 from . import edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
 from . import presets as presetmod
-from .presets import BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
+from .presets import CLEAN_NEG, BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "outputs"
@@ -89,14 +89,26 @@ def index():
     return FileResponse(ROOT / "static" / "index.html")
 
 
+def _sec_per_step():
+    """Measured seconds per denoising step from the last real renders (None before the first one)."""
+    try:
+        for h in (json.loads(HISTORY.read_text()) if HISTORY.exists() else []):
+            if h.get("sec_per_step"):
+                return h["sec_per_step"]
+    except Exception:
+        pass
+    return None
+
+
 @app.get("/api/config")
 def config():
     return {"mock": pipeline.MOCK, "default_engine": os.getenv("DEFAULT_ENGINE", "sdxl"), "base": BASE, "negative": NEGATIVE,
+            "sec_per_step": _sec_per_step(),
             "engines": {k: {"label": v["label"], "steps": v["steps"], "guidance": v["guidance"]} for k, v in pipeline.ENGINES.items()},
             "objects": {k: {"label": v["label"], "styles": list(v["styles"])} for k, v in OBJECTS.items()},
             "combos": {k: {"label": v["label"], "swatch": v["swatch"]} for k, v in COMBOS.items()},
             "textures": list(TEXTURES), "extras": EXTRAS,
-            "presets": {k: v["label"] for k, v in PRESETS.items()}, "style_groups": {"mood": [k for k in PRESETS if not k.startswith(("st_", "my_"))],
+            "presets": {k: v["label"] for k, v in PRESETS.items()}, "style_prompts": {k: v["prompt"] for k, v in PRESETS.items()}, "style_groups": {"mood": [k for k in PRESETS if not k.startswith(("st_", "my_"))],
                 "architecture": [k for k in PRESETS if k.startswith("st_")], "mine": [k for k in PRESETS if k.startswith("my_")]}}
 
 
@@ -129,6 +141,9 @@ async def generate(
     pairs: str = Form(""),              # explicit "preset:combo,preset:combo" list instead of every preset x combo
     auto_review: int = Form(0),         # 1 = when done, publish the best options as a client review link
     review_title: str = Form("Facade concepts"),
+    keep_colors: float = Form(0),       # 0-1: pull the render's colours back toward the input model's own colours
+    glass_lock: int = Form(1),          # 1 = openings that are arches/glass in the model are redrawn as glass if the AI made them wood
+    clean: int = Form(1),               # 1 = extra negatives: no wooden-door glass, pools, cars, people, stray text
 ):
     if image is not None and image.filename:
         sid = uuid.uuid4().hex[:10]
@@ -183,14 +198,15 @@ async def generate(
     settings = {"prompt": prompt, "negative": negative, "presets": ",".join(keys), "combos": ",".join(c for c in combo_keys if c), "per_preset": per_preset,
                 "modes": ",".join(mode_list), "engine": engine, "steps": steps, "guidance": guidance,
                 "control_scale": control_scale, "seed": seed, "custom": custom, "ref_scale": ref_scale,
-                "used_reference": ref_img is not None, "regions": len(regions), "tune": tune}
+                "used_reference": ref_img is not None, "regions": len(regions), "tune": tune,
+                "keep_colors": keep_colors, "clean": clean, "glass_lock": glass_lock}
     eff_steps = steps or pipeline.ENGINES[engine]["steps"]
     settings["upscale"] = upscale
     job = {"id": uuid.uuid4().hex[:10], "source_id": sid, "status": "queued", "done": 0.0,
            "total": float(len(plan) * per_preset * tune * eff_steps), "options": [], "control_maps": {},
            "error": None, "cancel": False, "created": time.time(), "started": None,
            "finished": None, "settings": settings, "stage": "Waiting for GPU",
-           "input_url": f"/outputs/{sid}_crop.png"}
+           "input_url": f"/outputs/{sid}_crop.png", "opts": {"keep_colors": max(0.0, min(keep_colors, 1.0)), "clean": bool(clean), "glass_lock": bool(glass_lock)}}
     JOBS[job["id"]] = job; _persist(job)
     threading.Thread(target=_run_job, daemon=True, args=(
         job, src, keys, prompt, custom_dict, combo_keys, negative, mode_list, per_preset, seed, steps, guidance,
@@ -222,7 +238,7 @@ def emit(job, c, key, ck, combo, full, sid, upscale, custom_dict, tried):
     im.save(OUT / name)
     opt = {"preset": key, "label": PRESETS[key]["label"] + (" · " + combo["label"] if combo else ""), "combo": ck,
            "swatch": combo["swatch"] if combo else [], "materials": merge_custom(combo, custom_dict) if combo else custom_dict,
-           "seed": c["seed"], "url": f"/outputs/{name}", "prompt": full, "structure": c["struct"],
+           "seed": c["seed"], "url": f"/outputs/{name}", "prompt": full, "structure": c["struct"], "layout": c.get("layout"),
            "color": c["col"], "color_detail": c["col_detail"]}
     if c.get("dropped"):
         opt["prompt_dropped"] = c["dropped"]                  # phrases that did not fit the model's 77-token limit
@@ -259,17 +275,25 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
                     cs, rs = tune_params(ci, tune, control_scale, ref_scale)
                     if tune > 1:
                         job["stage"] = f"Auto-tune {ci + 1}/{n_cand} · {PRESETS[key]['label']}" + (f" · {combo['label']}" if combo else "")
+                    neg_all = negative + (", " + PRESETS[key]["negative"] if PRESETS[key].get("negative") else "") + (", " + CLEAN_NEG if job.get("opts", {}).get("clean") else "")
                     maps, imgs, used = pipeline.generate(
-                        src, full, (negative + (", " + PRESETS[key]["negative"] if PRESETS[key].get("negative") else "")), mode_list, 1, [sd0],
+                        src, full, neg_all, mode_list, 1, [sd0],
                         steps=steps, guidance=guidance, control_scale=cs, engine=engine,
                         reference=ref_img, regions=[dict(r) for r in regions],
                         ref_scale=max(0.0, min(rs, 1.0)), progress=progress)
                     for m, im in maps.items():
                         name = f"{sid}_{m}.png"; im.save(OUT / name); job["control_maps"][m] = f"/outputs/{name}"
                     im, sd = imgs[0], used[0]
+                    kc = job.get("opts", {}).get("keep_colors", 0)
+                    if kc > 0:
+                        im = finishmod.colour_lock(im, src, kc, sky_strength=kc * 0.6)
+                    glass_n = 0
+                    if job.get("opts", {}).get("glass_lock") and not pipeline.MOCK:
+                        im, glass_n = finishmod.glass_lock(im, src)
                     col, col_detail = scoring.color_score(im, ref_img, regions)
                     struct = scoring.structure_score(src, im)      # scored before upscaling (same grid as the control map)
-                    cands.append({"im": im, "seed": sd, "col": col, "col_detail": col_detail, "struct": struct, "cs": cs, "rs": rs,
+                    lay = scoring.layout_score(src, im)
+                    cands.append({"im": im, "seed": sd, "col": col, "col_detail": col_detail, "struct": struct, "layout": lay, "cs": cs, "rs": rs,
                                   "score": overall(struct, col), "dropped": list(pipeline.LAST_PROMPT.get("dropped", [])) if not pipeline.MOCK else []})
                     if tune == 1:                                 # options appear in the UI as soon as each finishes
                         emit(job, cands.pop(), key, ck, combo, full, sid, upscale, custom_dict, 1)
@@ -291,6 +315,8 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
             hist = json.loads(HISTORY.read_text()) if HISTORY.exists() else []
             hist.insert(0, {"id": job["id"], "source_id": sid, "input_url": job.get("input_url", ""), "time": job["finished"],
                             "status": job["status"], "seconds": round(job["finished"] - job["started"], 1),
+                            "sec_per_step": (round((job["finished"] - job["started"]) / job["total"], 2)
+                                             if job["status"] == "done" and job["total"] and not pipeline.MOCK else None),
                             "settings": job["settings"], "options": job["options"]})
             HISTORY.write_text(json.dumps(hist[:50]))
 
@@ -629,6 +655,21 @@ async def apply_texture(
         progress(job["total"])
         yield _maybe_up(out, upscale), 0, "Your texture", f"texture pasted ({'perspective' if perspective else mode})"
     return _start_simple_job({"kind": "inpaint", "object": "texture", "source": name}, 1, "Applying texture", work)
+
+
+@app.post("/api/restore")
+async def restore(source: str = Form(...), original: str = Form(...), mask: UploadFile = File(...),
+                  feather: float = Form(3.0), upscale: int = Form(0)):
+    """Bring a painted area back exactly as in the original model (lost name plate, gate, text, a window...)."""
+    name, img = _load_source(source)
+    _, orig = _load_source(original)
+    mk = await _read_mask(mask)
+
+    def work(progress, job):
+        out = finishmod.restore_from_original(img, orig, mk, max(0.0, min(feather, 15.0)))
+        progress(job["total"])
+        yield _maybe_up(out, upscale), 0, "Restored from original", "area restored from your model"
+    return _start_simple_job({"kind": "inpaint", "object": "restore", "source": name}, 1, "Restoring", work)
 
 
 @app.post("/api/add_text")
@@ -1355,6 +1396,15 @@ def _match_params(**kw):
         kw["sky_rect"] = tuple(max(0.0, min(1.0, float(v))) for v in sb) if sb else None
     except Exception:
         raise HTTPException(400, "sky_box must be [x0, y0, x1, y1] as fractions of the reference")
+    def box(key, n):
+        try:
+            v = json.loads(kw.get(key) or "null")
+            return tuple(float(x) for x in v[:n]) if v else None
+        except Exception:
+            raise HTTPException(400, f"{key} must be a list of {n} numbers")
+    kw["gate_rect"], kw["gate_ref_rect"], kw["plate_rect"] = box("gate_box", 4), box("gate_ref_box", 4), box("plate_box", 4)
+    if kw.get("glass_style") not in ("dark", "reflect", "none"):
+        raise HTTPException(400, "glass_style must be dark, reflect or none")
     return kw
 
 
@@ -1391,9 +1441,22 @@ def _apply_match(img, ref, P, gls=None, soff=None, scale=1.0):
             bx, kd = finishmod.detect_arches(out, kind=P["arch_kind"] if P["arch_kind"] in ("pointed", "round") else "auto", return_kind=True)
             ms = finishmod.arch_masks(out, bx, kd) if bx else []
             if not ms: notes.append("Arches: none found automatically (soft shading or textured walls hide the outline). Use 'Detect arches → drag to fix' or draw them.")
-        for m in ms: out = finishmod.dark_glass(out, m)
+        gs = P.get("glass_style", "dark")
+        for m in ms:
+            if gs == "dark": out = finishmod.dark_glass(out, m)
+            elif gs == "reflect": out = finishmod.reflect_glass(out, m)
         for m in ms: out = finishmod.glow_outline(out, m, strength=0.8)
-        if ms: steps.append(f"{len(ms)} arches (glass + glow)")
+        if ms: steps.append(f"{len(ms)} arches ({'dark glass' if gs == 'dark' else 'reflection only' if gs == 'reflect' else 'outline only'} + glow)")
+    if P.get("gate_rect"):
+        gx, gy, gw, gh = sc(P["gate_rect"]); gm = Image.new("L", out.size, 0); ImageDraw.Draw(gm).rectangle((gx, gy, gx + gw, gy + gh), fill=255)
+        if P.get("gate_ref_rect") and P["gate_ref_rect"][2] > P["gate_ref_rect"][0] + 0.01:
+            r = P["gate_ref_rect"]; tex = ref.crop((int(r[0] * ref.width), int(r[1] * ref.height), int(r[2] * ref.width), int(r[3] * ref.height)))
+            out = pipeline.apply_texture(out, gm, tex, "fit", 1.0, 1.0, 0.35); steps.append("gate pasted from the reference")
+        else:
+            notes.append("Gate: a gate box is placed but no gate area was picked on the reference, so it was left alone.")
+    if P.get("plate_rect") and P.get("plate_text"):
+        px, py, pw, ph = sc(P["plate_rect"]); pm = Image.new("L", out.size, 0); ImageDraw.Draw(pm).rectangle((px, py, px + pw, py + ph), fill=255)
+        out = pipeline.add_text(out, pm, P["plate_text"], "Serif", (46, 46, 50), "raised", "center"); steps.append("name plate text")
     if P["remove_list"]:
         for b in P["remove_list"]: out = finishmod.remove_region(out, tuple(int(v) for v in sc(b)))
         steps.append("removed object")
@@ -1419,6 +1482,7 @@ async def api_match_reference(
     downlights: int = Form(0), soffit: UploadFile = File(None), glass: UploadFile = File(None), trim: int = Form(0),
     lamps: str = Form("[]"), upscale: int = Form(0), arches: int = Form(0), arch_kind: str = Form("auto"), arch_boxes: str = Form("[]"),
     remove_boxes: str = Form("[]"), sky_box: str = Form("null"), reflect_pad: float = Form(0.0),
+    glass_style: str = Form("dark"), gate_box: str = Form("null"), gate_ref_box: str = Form("null"), plate_box: str = Form("null"), plate_text: str = Form(""),
 ):
     """Pull a render toward a reference image: sky, side foliage, colour grade, arches, wet road and more.
     The result lists in plain words which steps ran and why any did nothing."""
@@ -1427,7 +1491,8 @@ async def api_match_reference(
     soff = await _read_mask(soffit) if soffit is not None and soffit.filename and downlights > 0 else None
     gls = await _read_mask(glass) if glass is not None and glass.filename and (trim or arches == 2) else None
     P = _match_params(grade=grade, swap_sky=swap_sky, foliage=foliage, road=road, base_y=base_y, downlights=downlights, trim=trim, lamps=lamps,
-                      arches=arches, arch_kind=arch_kind, arch_boxes=arch_boxes, remove_boxes=remove_boxes, sky_box=sky_box, reflect_pad=reflect_pad)
+                      arches=arches, arch_kind=arch_kind, arch_boxes=arch_boxes, remove_boxes=remove_boxes, sky_box=sky_box, reflect_pad=reflect_pad,
+                      glass_style=glass_style, gate_box=gate_box, gate_ref_box=gate_ref_box, plate_box=plate_box, plate_text=plate_text)
 
     def work(progress, job):
         out, steps, notes = _apply_match(img, ref, P, gls, soff)
@@ -1442,7 +1507,7 @@ async def api_match_preview(
     source: str = Form(...), reference: UploadFile = File(...),
     grade: float = Form(0.7), swap_sky: int = Form(1), foliage: int = Form(1), road: float = Form(0.0), base_y: float = Form(0.9),
     arches: int = Form(0), arch_kind: str = Form("auto"), arch_boxes: str = Form("[]"), sky_box: str = Form("null"), reflect_pad: float = Form(0.0),
-    glass: UploadFile = File(None),
+    glass: UploadFile = File(None), glass_style: str = Form("dark"), gate_box: str = Form("null"), gate_ref_box: str = Form("null"), plate_box: str = Form("null"), plate_text: str = Form(""),
 ):
     """Fast, small preview of the same steps (no job, no GPU): used for the live preview while toggling options."""
     name, img = _load_source(source)
@@ -1451,7 +1516,8 @@ async def api_match_preview(
     rk = min(1.0, 800.0 / max(ref.size)); ref = ref.resize((max(1, int(ref.width * rk)), max(1, int(ref.height * rk)))) if rk < 1 else ref
     gls = (await _read_mask(glass)).resize(small.size) if glass is not None and glass.filename and arches == 2 else None
     P = _match_params(grade=grade, swap_sky=swap_sky, foliage=foliage, road=road, base_y=base_y, downlights=0, trim=0, lamps="[]",
-                      arches=arches, arch_kind=arch_kind, arch_boxes=arch_boxes, remove_boxes="[]", sky_box=sky_box, reflect_pad=reflect_pad)
+                      arches=arches, arch_kind=arch_kind, arch_boxes=arch_boxes, remove_boxes="[]", sky_box=sky_box, reflect_pad=reflect_pad,
+                      glass_style=glass_style, gate_box=gate_box, gate_ref_box=gate_ref_box, plate_box=plate_box, plate_text=plate_text)
     out, steps, notes = _apply_match(small, ref, P, gls, None, scale=k)
     fn = f"prev_{uuid.uuid4().hex[:8]}.jpg"; out.save(OUT / fn, quality=82)
     return {"url": f"/outputs/{fn}", "steps": steps, "notes": notes}
@@ -1482,3 +1548,64 @@ def api_delete_style(key: str):
     if not presetmod.delete_custom(key):
         raise HTTPException(404, "Only your own styles can be deleted")
     return {"ok": True}
+
+
+@app.post("/api/place_spots")
+async def api_place_spots(
+    source: str = Form(...), spots: str = Form(...), library_id: str = Form(""), photo: UploadFile = File(None),
+    anchor: str = Form("bottom"), shadow: int = Form(1), match: float = Form(0.5), upscale: int = Form(0),
+):
+    """Drop one object at each clicked spot. spots = JSON [[x, y, height], ...] as fractions of the picture:
+    (x, y) is where the object stands (or hangs from) and height is its size as a fraction of picture height. No AI pass: instant."""
+    name, img = _load_source(source)
+    try:
+        pts = [(float(a), float(b), float(c)) for a, b, c in json.loads(spots)][:20]
+        assert pts
+    except Exception:
+        raise HTTPException(400, "spots must be a non-empty JSON list of [x, y, height] fractions")
+    if library_id:
+        lf = LIBDIR / f"{Path(library_id).name}.png"
+        if not lf.is_file():
+            raise HTTPException(400, "Unknown library object")
+        ph = Image.open(lf)
+    elif photo is not None and photo.filename:
+        ph = Image.open(io.BytesIO(await photo.read()))
+    else:
+        raise HTTPException(400, "Choose an object from the library or upload a photo.")
+    anchor = anchor if anchor in ("bottom", "top", "center") else "bottom"
+
+    def work(progress, job):
+        cut = pipeline.cutout(ph); bb = cut.getchannel("A").point(lambda v: 255 if v > 24 else 0).getbbox() or (0, 0, cut.width, cut.height)
+        asp = (bb[2] - bb[0]) / max(1, bb[3] - bb[1]); out = img
+        for fx, fy, fh in pts:
+            h = max(8, int(max(0.02, min(fh, 0.9)) * img.height)); w = max(8, int(h * asp)); cx, cy = fx * img.width, fy * img.height
+            box = (int(cx - w / 2), int(cy - h) if anchor == "bottom" else int(cy) if anchor == "top" else int(cy - h / 2))
+            m = Image.new("L", img.size, 0); ImageDraw.Draw(m).rectangle((box[0], box[1], box[0] + w, box[1] + h), fill=255)
+            out, _ = pipeline.composite_object(out, cut, m, anchor, bool(shadow), max(0.0, min(match, 1.0)), 1.0)
+        progress(job["total"])
+        yield _maybe_up(out, upscale), 0, f"{len(pts)} object(s) placed", "placed objects at clicked spots"
+    return _start_simple_job({"kind": "inpaint", "object": "spots", "source": name}, 1, "Placing objects", work)
+
+
+@app.post("/api/style_from_image")
+async def api_style_from_image(image: UploadFile = File(...)):
+    """Describe a building picture as a style: palette, light, greenery, symmetry, openings. You edit the text before saving."""
+    try:
+        im = Image.open(io.BytesIO(await image.read())).convert("RGB")
+    except Exception:
+        raise HTTPException(400, "Could not read that picture")
+    return presetmod.describe_image(im)
+
+
+@app.post("/api/style_from_board")
+async def api_style_from_board(images: list[UploadFile] = File(...)):
+    """Several pictures of the same kind of architecture (saved pins, photos) -> one merged style + the most typical picture."""
+    ims = []
+    for f in images[:12]:
+        try:
+            ims.append(Image.open(io.BytesIO(await f.read())).convert("RGB"))
+        except Exception:
+            continue
+    if len(ims) < 2:
+        raise HTTPException(400, "Choose at least two readable pictures.")
+    return presetmod.describe_board(ims)

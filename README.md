@@ -161,3 +161,11 @@ Edit objects → mode **Match a reference look** → *Detect arches → drag to 
 
 ### Texture colour options
 In the Texture mode: pick a material (31 now) or upload a photo, then change its colour with quick colour swatches, a colour picker + strength (tint), hue turn, saturation, brightness and contrast. A small preview shows the change before you apply it.
+
+### Round 5
+- **Gate and name-plate boxes** (blue and green) are placed and dragged like arches; the gate is pasted from a box you drag on the reference thumbnail ("pick the gate"), the plate gets real text.
+- **Glass style:** dark, *reflection only* (keeps real windows visible) or outline glow only.
+- **Click-to-place:** photo mode → pick a saved object → *Click spots on the picture* → *Place at spots* (instant, no AI; stands-on or hangs-from the spot). Starter set now includes a swing chair and pot plants.
+- **Undo edit** button and Ctrl+Z; **Compare** button on any two results (side by side + slider).
+- **Style icons** on every style chip (hover for the prompt) and **Fill from a picture**: measures colours, sky, greenery, light, symmetry and line direction of a building photo and writes a style description you can edit.
+- **Phones:** single-column layout, larger touch targets.
