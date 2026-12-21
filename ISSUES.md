@@ -81,3 +81,8 @@ Issues: (1) a style alone overrides the input's own colours and materials; set c
 | 11 | Result sheet | PDF sheet now has before/after, plain-language scores and a "what was changed" list | |
 | 12 | Upload check | Warnings for small, blurry, line-less, cut-off, no-sky, odd-shaped pictures, shown on upload | Heuristics; thresholds tuned on 3 images |
 | 13 | Client style packs | Styles carry a client name, are grouped by client, and export/import as pack files | |
+
+## Real AI-sky check (SketchUp input, "golden", SD1.5 inpainting, CPU, 27 steps, ~5 min)
+- Building: 100 % of pixels unchanged (pasted back). Passed.
+- Sky: came out a bright daytime blue with clouds, **not golden hour** — the prompt does not steer the colour enough. Open.
+- Faint seam at the far right edge and clouds behind the side wall. Open.
