@@ -931,3 +931,138 @@ def test_licence_flags_unverified_custom_model(monkeypatch):
     r = licenses.report()
     row = [m for m in r["models"] if m["id"] == "someone/custom-model"][0]
     assert row["verified"] is False and not r["all_commercial_ok"]
+
+
+def _client():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    return TestClient(app)
+
+
+def _wait(c, jid, n=150):
+    import time
+    for _ in range(n):
+        j = c.get(f"/api/jobs/{jid}").json()
+        if j["status"] in ("done", "error", "cancelled"):
+            return j
+        time.sleep(0.2)
+    return j
+
+
+def _png(im):
+    import io
+    b = io.BytesIO(); im.save(b, "PNG"); return b.getvalue()
+
+
+def test_upload_check_warns_and_passes():
+    from PIL import Image, ImageFilter
+    from app import checks
+    bad = _building_img().resize((200, 220)).filter(ImageFilter.GaussianBlur(3))
+    w = " ".join(checks.check_image(bad)["warnings"])
+    assert "Small image" in w and "blurry" in w
+    good = checks.check_image(_building_img().resize((900, 900)))
+    assert good["facts"]["sky_share"] > 5
+    r = _client().post("/api/check_image", files={"image": ("a.png", _png(_building_img()), "image/png")})
+    assert r.status_code == 200 and "warnings" in r.json()
+    assert _client().post("/api/check_image", files={"image": ("a.png", b"nope", "image/png")}).status_code == 400
+
+
+def test_style_pack_round_trip_with_client(tmp_path):
+    import json
+    from app import presets
+    c = _client()
+    r = c.post("/api/styles", data={"label": "Haveli Test", "prompt": "rajasthani haveli, pink sandstone jharokha balconies", "client": "Sharma Villa"})
+    assert r.status_code == 200
+    key = r.json()["key"]
+    assert c.get("/api/config").json()["style_clients"][key] == "Sharma Villa"
+    pack = c.get("/api/styles/pack", params={"client": "Sharma Villa"})
+    data = pack.json(); assert data["format"] == "facade-style-pack" and len(data["styles"]) == 1
+    c.delete(f"/api/styles/{key}")
+    assert key not in c.get("/api/config").json()["presets"]
+    r = c.post("/api/styles/pack", files={"pack": ("p.json", json.dumps(data).encode(), "application/json")}, data={"client": "Verma"})
+    assert r.json()["added"] == 1 and c.get("/api/config").json()["style_clients"][key] == "Verma"
+    assert c.post("/api/styles/pack", files={"pack": ("p.json", b'{"x":1}', "application/json")}).status_code == 400
+    c.delete(f"/api/styles/{key}")
+
+
+def test_protect_exact_and_colour():
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from app import protect
+    src = Image.new("RGB", (200, 200), (200, 200, 200)); d = ImageDraw.Draw(src)
+    for x in range(60, 140, 8): d.line((x, 60, x, 140), fill=(20, 20, 20), width=2)      # a grille on the original
+    out = Image.new("RGB", (200, 200), (120, 70, 40))                                    # render: plain brown there
+    m = Image.new("L", (200, 200), 0); ImageDraw.Draw(m).rectangle((55, 55, 145, 145), fill=255)
+    r, n = protect.apply(out, src, {"exact": m})
+    a = np.array(r)[70:130, 60:140, 0].astype(int)
+    assert n == 1 and a.std() > 8                       # grille structure is back
+    assert abs(a.mean() - 120) < 60 and np.array(r)[10, 10].tolist() == [120, 70, 40]   # brown tone kept, outside untouched
+    r2, _ = protect.apply(out, Image.new("RGB", (200, 200), (60, 90, 200)), {"colour": m})
+    assert np.array(r2)[100, 100, 2] > np.array(out)[100, 100, 2] + 25 and np.array(r2)[10, 10].tolist() == [120, 70, 40]
+
+
+def test_protect_endpoint_used_by_generate():
+    from PIL import Image
+    c = _client()
+    r = c.post("/api/generate", files={"image": ("a.png", _png(_building_img()), "image/png")},
+               data={"presets": "dusk", "autocrop": "0", "upscale": "0", "glass_lock": "0"})
+    sid = r.json()["source_id"]; assert _wait(c, r.json()["job_id"])["status"] == "done"
+    m = Image.new("L", (400, 400), 0); m.paste(255, (100, 200, 300, 350))
+    assert c.post("/api/protect", data={"source_id": sid, "kind": "exact"}, files={"mask": ("m.png", _png(m), "image/png")}).json()["protected"] == ["exact"]
+    assert c.post("/api/protect", data={"source_id": sid, "kind": "bad"}, files={"mask": ("m.png", _png(m), "image/png")}).status_code == 400
+    r2 = c.post("/api/generate", data={"source_id": sid, "presets": "dusk", "autocrop": "0", "upscale": "0"})
+    assert _wait(c, r2.json()["job_id"])["status"] == "done"
+    assert c.get(f"/api/protect/{sid}").json()["protected"] == ["exact"]
+    c.delete(f"/api/protect/{sid}"); assert c.get(f"/api/protect/{sid}").json()["protected"] == []
+
+
+def test_apply_materials_several_surfaces():
+    from PIL import Image
+    c = _client()
+    r = c.post("/api/generate", files={"image": ("a.png", _png(_building_img()), "image/png")}, data={"presets": "dusk", "autocrop": "0", "upscale": "0"})
+    j = _wait(c, r.json()["job_id"]); src = j["options"][0]["url"].split("/")[-1]
+    ids = []
+    for nm, box in (("Wall test", (80, 120, 320, 250)), ("Floor test", (0, 380, 400, 400))):
+        m = Image.new("L", (400, 400), 0); m.paste(255, box)
+        ids.append(c.post("/api/surfaces", data={"name": nm}, files={"mask": ("m.png", _png(m), "image/png")}).json()["id"])
+    mats = c.get("/api/materials").json(); mid = mats[0]["id"]; mid2 = mats[1]["id"]
+    import json
+    r = c.post("/api/apply_materials", data={"source": src, "plan": json.dumps([{"surface": ids[0], "material": mid}, {"surface": ids[1], "material": mid2}])})
+    assert r.status_code == 200, r.text
+    jj = _wait(c, r.json()["job_id"]); assert jj["status"] == "done" and "2 surfaces" in jj["options"][0]["label"]
+    assert c.post("/api/apply_materials", data={"source": src, "plan": json.dumps([{"surface": "nope", "material": mid}])}).status_code == 400
+    for i in ids: c.delete(f"/api/surfaces/{i}")
+
+
+def test_preserve_extras_and_ai_environment_mock():
+    import os
+    from app import preserve, pipeline
+    assert pipeline.MOCK
+    out, info = preserve.ai_environment(_building_img(), "golden", True, True)
+    assert info["fidelity"] > 90 and any("Sky redrawn" in n for n in info["notes"])
+    c = _client()
+    r = c.post("/api/preserve", files={"image": ("a.png", _png(_building_img()), "image/png")},
+               data={"looks": "golden", "ai_sky": "1", "ai_trees": "1", "wet": "0.5", "people": "2"})
+    j = _wait(c, r.json()["job_id"]); assert j["status"] == "done", j.get("error")
+    notes = " ".join(j["options"][0]["notes"]); assert "Sky redrawn" in notes and "Wet reflective" in notes
+
+
+def test_sheet_text_plain_language():
+    from app import sheet_text
+    o = {"label": "Dusk", "layout": 96.0, "structure": 42.0, "color": None, "notes": ["Glass fixed"], "materials": {"walls": "x"}}
+    t = dict(sheet_text.plain_scores(o)); assert any(k.startswith("Layout 96") for k in t) and any("fine lines" in v.lower() for v in t.values())
+    assert sheet_text.what_changed(o)[0].startswith("AI render") and "Glass fixed" in sheet_text.what_changed(o)
+    assert sheet_text.plain_scores({"label": "Preserved · Day · 91.2% unchanged"})[0][0] == "Faithfulness"
+
+
+def test_sheet_page_renders_with_new_sections():
+    from app.main import _sheet_page, OUT
+    name = "zz_sheet_test.png"; _building_img().save(OUT / name)
+    try:
+        pg = _sheet_page({"input_url": ""}, {"label": "Preserved · Day · 90% unchanged", "seed": 0, "url": f"/outputs/{name}", "before": f"/outputs/{name}",
+                                              "notes": ["Sun and ground shadow added."], "materials": {}})
+        assert pg.size == (1754, 1240)
+        import numpy as np
+        assert (np.array(pg)[640:940, 900:1700] < 200).any()          # text was drawn low on the right column (new sections)
+    finally:
+        (OUT / name).unlink(missing_ok=True)

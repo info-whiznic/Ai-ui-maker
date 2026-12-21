@@ -11,7 +11,7 @@ Scoring: **2** = done and tested · **1** = partly done / works but not proven o
 | A3 | Model's own colours/materials preserved | 2 | **Preserve my model exactly** mode keeps your pixels (no AI repaint, reports % unchanged); styled mode keeps colours with the colour-lock slider |
 | A4 | Glass/windows look right | 1 | Prompt + negatives + glass effects; real re-check pending |
 | A5 | No unwanted objects | 1 | Clean-result negatives; not guaranteed |
-| A6 | Text / name plates / fine details | 2 | Preserve mode keeps them exactly; in styled mode the AI still drops them (Restore-from-original fixes by hand) |
+| A6 | Text / name plates / fine details | 2 | **Protect areas** (plate, gate) are put back automatically in every styled render; preserve mode keeps them exactly. Old note: | Preserve mode keeps them exactly; in styled mode the AI still drops them (Restore-from-original fixes by hand) |
 | A7 | Matches a reference render | 1 | Match-reference finishing: colour ~88 %, structure ~63; arches/gate hand-fitted for one case |
 
 ## B. Quality control and control over the result
@@ -34,7 +34,7 @@ Scoring: **2** = done and tested · **1** = partly done / works but not proven o
 ## D. Product basics for customers
 | # | Item | Score | Notes |
 |---|---|---|---|
-| D1 | Easy UI, guide, mobile layout | 2 | Guided tour, simple mode, phone emulation checked; no real user test |
+| D1 | Easy UI, guide, mobile layout | 2 | Guided tour, simple mode, upload check, phone emulation checked; no real user test |
 | D2 | Export (PNG, PDF sheet, deck, spec, client review links) | 2 | |
 | D3 | Projects / history / favourites | 2 | Stored locally in browser + outputs folder |
 | D4 | SketchUp hand-off | 1 | Export scripts written, never run in SketchUp |

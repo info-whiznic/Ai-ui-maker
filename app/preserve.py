@@ -31,12 +31,14 @@ def fidelity(src, out, mask=None, tol=24):
     return round(float((d < tol).mean() * 100), 1), round(float(d.mean()), 1)
 
 
-def preserve(img, look="day", relight=0.35, shadow=True, glass=0.3, polish=0.25):
+def preserve(img, look="day", relight=0.35, shadow=True, glass=0.3, polish=0.25, keep_sky=False):
     """Returns (image, info dict). `relight` 0 keeps the facade colours untouched, 1 matches the sky's mood fully."""
     img = img.convert("RGB")
     info = {"notes": []}
     sk, frac = segment.auto_sky(img, 5)
-    if frac < 0.01:
+    if keep_sky:
+        out = img.copy()
+    elif frac < 0.01:
         info["notes"].append("No sky found at the top, so the sky was kept. Use the Objects panel (Swap sky) and click the sky.")
         out = img.copy()
     else:
@@ -67,3 +69,56 @@ def preserve(img, look="day", relight=0.35, shadow=True, glass=0.3, polish=0.25)
     info.update({"fidelity": same, "shift": shift})
     info["notes"].append(f"{same:g}% of the building's pixels are unchanged (average colour shift {shift:g}/255).")
     return out, info
+
+
+SKY_PROMPT = {
+    "day": "photorealistic clear blue sky with soft white cumulus clouds, natural daylight",
+    "golden": "photorealistic golden hour sky, warm glowing clouds, low sun, soft orange and blue gradient",
+    "dusk": "photorealistic blue hour dusk sky, deep blue to orange horizon, thin clouds",
+    "overcast": "photorealistic overcast sky, soft grey layered clouds, diffuse light",
+    "night": "photorealistic night sky, deep blue, a few stars, faint city glow at the horizon",
+}
+
+
+def ai_environment(img, look="day", sky=True, trees=False, engine="sd15", seed=7, progress=None):
+    """Preserve mode with AI only OUTSIDE the building: the sky (and optionally tree rows beside the building) are redrawn
+    by the inpainting model, then your original building pixels are pasted back on top so they cannot change.
+    Needs the inpainting model (GPU recommended). Returns (image, notes)."""
+    from . import pipeline
+    img = img.convert("RGB"); W, H = img.size
+    sk, frac = segment.auto_sky(img, 5)
+    notes = []
+    base = img
+    tree_m = None
+    sky_m = np.array(sk.resize((W, H), Image.NEAREST)) > 127
+    if sky and frac >= 0.01:
+        m = cv2.erode(sky_m.astype(np.uint8), np.ones((5, 5), np.uint8))   # stay 2 px off the building outline
+        base = pipeline.inpaint(base, Image.fromarray(m * 255), SKY_PROMPT.get(look, SKY_PROMPT["day"]) + ", seamless, no buildings, no text",
+                                "building, house, wall, text, watermark, people, frame", engine, seeds=(seed,), progress=progress, label="sky")[0]
+        notes.append(f"Sky redrawn by AI ({look}).")
+    elif sky:
+        notes.append("No sky found at the top, so the sky was kept.")
+    if trees:
+        x0, x1, y0, y1 = finish.building_box(img, sk)
+        m = np.zeros((H, W), np.uint8)
+        pad = int(0.02 * W)
+        m[int(H * 0.45):int(H * 0.93), :max(0, x0 - pad)] = 1
+        m[int(H * 0.45):int(H * 0.93), min(W, x1 + pad):] = 1
+        m &= (~sky_m).astype(np.uint8)
+        if m.sum() > 400:
+            tree_m = m
+            base = pipeline.inpaint(base, Image.fromarray(m * 255), "mature green trees and garden shrubs, photorealistic foliage, natural light",
+                                    "building, house, wall, text, car, people", engine, seeds=(seed + 1,), progress=progress, label="trees")[0]
+            notes.append("Trees redrawn by AI beside the building.")
+        else:
+            notes.append("No free space beside the building for trees.")
+    # paste the building back: everything that is not sky (and not the tree strips) comes from the original
+    allowed = cv2.erode(sky_m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    if tree_m is not None:
+        allowed |= (tree_m > 0)
+    soft = cv2.GaussianBlur(allowed.astype(np.float32), (0, 0), 1.0)[..., None]
+    out = np.array(base.convert("RGB").resize((W, H))).astype(np.float32) * soft + np.array(img).astype(np.float32) * (1 - soft)
+    out = Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
+    same, shift = fidelity(img, out, building_mask(img, sk) if frac >= 0.01 else None)
+    notes.append(f"{same:g}% of the building's pixels are unchanged (building pasted back from your model).")
+    return out, {"notes": notes, "fidelity": same, "shift": shift}

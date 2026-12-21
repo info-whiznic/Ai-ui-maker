@@ -290,7 +290,7 @@ def load_custom(path):
             for k, v in _json.loads(CUSTOM_FILE.read_text()).items():
                 if k.startswith("my_") and isinstance(v, dict) and v.get("prompt"):
                     PRESETS[k] = {"label": "My · " + str(v.get("label", k))[:40], "prompt": str(v["prompt"])[:600],
-                                  "negative": str(v.get("negative", ""))[:300], **({"base": str(v["base"])[:400]} if v.get("base") else {})}
+                                  "negative": str(v.get("negative", ""))[:300], "client": str(v.get("client", ""))[:40], **({"base": str(v["base"])[:400]} if v.get("base") else {})}
         except Exception:
             pass
 
@@ -299,12 +299,12 @@ def save_custom():
     CUSTOM_FILE.write_text(_json.dumps({k: {**v, "label": v["label"][5:]} for k, v in PRESETS.items() if k.startswith("my_")}))
 
 
-def add_custom(label, prompt, negative="", replace_base=True):
+def add_custom(label, prompt, negative="", replace_base=True, client=""):
     label = (label or "").strip()[:40]; prompt = (prompt or "").strip()
     if not label or len(prompt) < 8: raise ValueError("Give the style a name and describe it (at least a few words).")
     key = "my_" + (_re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_") or "style")
     PRESETS[key] = {"label": "My · " + label, "prompt": prompt[:600], "negative": (negative or "").strip()[:300],
-                    **({"base": _GEN} if replace_base else {})}
+                    "client": (client or "").strip()[:40], **({"base": _GEN} if replace_base else {})}
     save_custom(); return key
 
 
@@ -371,3 +371,25 @@ def describe_board(images):
     return {"label": "From board", "prompt": ", ".join(parts), "palette": ds[best]["palette"], "best_index": best, "count": len(ds),
             "agreement": {k: sum(1 for d in ds if d["parts"].get(k) == vote(k)) for k in ("sky", "green", "light", "sym") if vote(k)},
             "notes": f"Merged {len(ds)} pictures: only what most of them agree on is kept. Picture {best + 1} is the most typical one."}
+
+
+def export_pack(client=""):
+    """Saved styles (optionally one client's) as a shareable dict."""
+    items = {k: {"label": v["label"][5:], "prompt": v["prompt"], "negative": v.get("negative", ""), "client": v.get("client", ""),
+                 "replace_base": bool(v.get("base"))}
+             for k, v in PRESETS.items() if k.startswith("my_") and (not client or v.get("client", "") == client)}
+    return {"format": "facade-style-pack", "version": 1, "client": client, "styles": list(items.values())}
+
+
+def import_pack(data, client=None):
+    """Add styles from a pack. Returns the number added. `client` overrides the client written in the pack."""
+    if not isinstance(data, dict) or data.get("format") != "facade-style-pack" or not isinstance(data.get("styles"), list):
+        raise ValueError("This is not a style pack file.")
+    n = 0
+    for st in data["styles"][:60]:
+        try:
+            add_custom(st.get("label", ""), st.get("prompt", ""), st.get("negative", ""), bool(st.get("replace_base", True)),
+                       client if client is not None else st.get("client", "")); n += 1
+        except ValueError:
+            continue
+    return n

@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-from . import preserve as preservemod, edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
+from . import protect as protectmod, preserve as preservemod, edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
 from . import presets as presetmod
 from .presets import CLEAN_NEG, BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
@@ -108,7 +108,7 @@ def config():
             "objects": {k: {"label": v["label"], "styles": list(v["styles"])} for k, v in OBJECTS.items()},
             "combos": {k: {"label": v["label"], "swatch": v["swatch"]} for k, v in COMBOS.items()},
             "textures": list(TEXTURES), "extras": EXTRAS,
-            "presets": {k: v["label"] for k, v in PRESETS.items()}, "style_prompts": {k: v["prompt"] for k, v in PRESETS.items()}, "style_groups": {"mood": [k for k in PRESETS if not k.startswith(("st_", "my_"))],
+            "presets": {k: v["label"] for k, v in PRESETS.items()}, "style_prompts": {k: v["prompt"] for k, v in PRESETS.items()}, "style_clients": {k: v.get("client", "") for k, v in PRESETS.items() if k.startswith("my_")}, "style_groups": {"mood": [k for k in PRESETS if not k.startswith(("st_", "my_"))],
                 "architecture": [k for k in PRESETS if k.startswith("st_")], "mine": [k for k in PRESETS if k.startswith("my_")]}}
 
 
@@ -290,6 +290,9 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
                     glass_n = 0
                     if job.get("opts", {}).get("glass_lock") and not pipeline.MOCK:
                         im, glass_n = finishmod.glass_lock(im, src)
+                    pm = protectmod.load(OUT, sid)
+                    if pm:
+                        im, _ = protectmod.apply(im, src, pm)
                     col, col_detail = scoring.color_score(im, ref_img, regions)
                     struct = scoring.structure_score(src, im)      # scored before upscaling (same grid as the control map)
                     lay = scoring.layout_score(src, im)
@@ -663,11 +666,36 @@ def api_licenses():
     return licenses.report()
 
 
+def _auto_scatter(img, category, count, seed, lo, hi):
+    """Drop library objects of one category on the ground band (bottom of the picture), bigger when lower. Returns (image, placed)."""
+    import random as _r
+    from PIL import ImageOps, ImageDraw
+    cuts = []
+    for f in sorted(LIBDIR.glob("*.json")):
+        try:
+            d = json.loads(f.read_text())
+        except Exception:
+            continue
+        if d.get("category") == category and (LIBDIR / f"{d['id']}.png").is_file():
+            cuts.append(Image.open(LIBDIR / f"{d['id']}.png").convert("RGBA"))
+    if not cuts:
+        return img, 0
+    rnd = _r.Random(seed); W, H = img.size; out = img
+    pts = sorted(((int(rnd.uniform(0.06, 0.94) * W), int(rnd.uniform(0.86, 0.97) * H)) for _ in range(count)), key=lambda p: p[1])
+    for x, y in pts:
+        cut = rnd.choice(cuts); h = int(H * (lo + (hi - lo) * (y / H - 0.86) / 0.11)); w = max(4, int(h * cut.width / max(cut.height, 1)))
+        ob = ImageOps.mirror(cut) if rnd.random() < 0.5 else cut
+        box = Image.new("L", img.size, 0); ImageDraw.Draw(box).rectangle((x - w // 2, y - h, x + w // 2, y), fill=255)
+        out, _ = pipeline.composite_object(out, ob, box, "bottom", True, 0.5, 1.0)
+    return out, len(pts)
+
+
 @app.post("/api/preserve")
 async def api_preserve(
     image: UploadFile = File(None), source_id: str = Form(""),
     looks: str = Form("day,golden,dusk"), relight: float = Form(0.35), shadow: int = Form(1),
     glass: float = Form(0.3), polish: float = Form(0.25), autocrop: int = Form(0), upscale: int = Form(0),
+    ai_sky: int = Form(0), ai_trees: int = Form(0), engine: str = Form("sd15"), wet: float = Form(0.0), people: int = Form(0), cars: int = Form(0), plants: int = Form(0), seed: int = Form(7),
 ):
     """Preserve-exactly mode: no AI repaint. Sky, light, shadow and glass reflections change; the building's pixels stay."""
     if image is not None and image.filename:
@@ -687,13 +715,55 @@ async def api_preserve(
 
     def work(progress, job):
         for k in wanted:
-            out, info = preservemod.preserve(src, k, relight, bool(shadow), max(0.0, min(glass, 1.0)), max(0.0, min(polish, 1.0)))
-            job["notes"] = info["notes"]
+            if (ai_sky or ai_trees) and engine in pipeline.ENGINES:
+                job["stage"] = f"AI sky/trees · {skymod.SKIES[k][0]}"
+                base, info0 = preservemod.ai_environment(src, k, bool(ai_sky), bool(ai_trees), engine, seed, progress=progress)
+                out, info = preservemod.preserve(base, k, 0.0 if ai_sky else relight, bool(shadow), max(0.0, min(glass, 1.0)),
+                                                 max(0.0, min(polish, 1.0)), keep_sky=bool(ai_sky))
+                info["notes"] = [n for n in info0["notes"] if "unchanged" not in n] + [n for n in info["notes"] if "unchanged" not in n]
+                same, shift = preservemod.fidelity(src, out, preservemod.building_mask(src))
+                info.update({"fidelity": same, "shift": shift}); info["notes"].append(f"{same:g}% of the building's pixels are unchanged.")
+            else:
+                out, info = preservemod.preserve(src, k, relight, bool(shadow), max(0.0, min(glass, 1.0)), max(0.0, min(polish, 1.0)))
+            notes = list(info["notes"])
+            for cat, n_, lo_, hi_ in (("Plants", plants, 0.06, 0.12), ("Cars", cars, 0.05, 0.08), ("People", people, 0.07, 0.10)):
+                if n_ > 0:
+                    out, put = _auto_scatter(out, cat, min(n_, 12), seed, lo_, hi_)
+                    notes.append(f"{put} {cat.lower()} placed on the ground." if put else f"No {cat.lower()} in your library: Objects panel > Install starter set.")
+            if wet > 0:
+                out = finishmod.add_reflection_ground(out, 0.12, max(0.0, min(wet, 1.0))); notes.append("Wet reflective ground added below the picture.")
+            job["notes"] = notes
             progress(job["total"] / len(wanted))
             yield _maybe_up(out, upscale), 0, f"Preserved · {skymod.SKIES[k][0]} · {info['fidelity']:g}% unchanged", "preserve-exactly (no AI repaint)"
+    steps_ = pipeline.ENGINES[engine]["steps"] if engine in pipeline.ENGINES else 25
     res = _start_simple_job({"kind": "preserve", "object": "preserve", "source": f"{sid}_crop.png", "looks": ",".join(wanted)},
-                            len(wanted), "Preserving your model", work)
+                            len(wanted) * ((ai_sky + ai_trees) * steps_ if (ai_sky or ai_trees) else 1), "Preserving your model", work)
     return {"job_id": res["job_id"] if isinstance(res, dict) and "job_id" in res else res, "source_id": sid}
+
+
+@app.post("/api/protect")
+async def api_protect(source_id: str = Form(...), kind: str = Form("exact"), mask: UploadFile = File(...), append: int = Form(1)):
+    """Remember an area of your model (name plate, gate, trim colour) so every later render keeps it."""
+    sid = Path(source_id).name
+    if not (OUT / f"{sid}_input.png").exists():
+        raise HTTPException(400, "Unknown model. Generate once first.")
+    mk = await _read_mask(mask)
+    try:
+        protectmod.save(OUT, sid, kind, mk, bool(append))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "protected": sorted(protectmod.load(OUT, sid))}
+
+
+@app.get("/api/protect/{source_id}")
+def api_protect_status(source_id: str):
+    return {"protected": sorted(protectmod.load(OUT, Path(source_id).name))}
+
+
+@app.delete("/api/protect/{source_id}")
+def api_protect_clear(source_id: str, kind: str = ""):
+    protectmod.clear(OUT, Path(source_id).name, kind or None)
+    return {"ok": True}
 
 
 @app.post("/api/restore")
@@ -709,6 +779,45 @@ async def restore(source: str = Form(...), original: str = Form(...), mask: Uplo
         progress(job["total"])
         yield _maybe_up(out, upscale), 0, "Restored from original", "area restored from your model"
     return _start_simple_job({"kind": "inpaint", "object": "restore", "source": name}, 1, "Restoring", work)
+
+
+@app.post("/api/apply_materials")
+async def apply_materials(source: str = Form(...), plan: str = Form(...), blend: float = Form(1.0), keep_shading: float = Form(0.8),
+                          feather: float = Form(1.5), upscale: int = Form(0)):
+    """Several saved surfaces, each with its own material, in ONE pass (walls, roof, floor, gate...).
+    plan = JSON [{"surface": id, "material": id, "scale": 1.0, "tint": "#rrggbb" (optional), "hue": 0, "sat": 1, "bright": 1}]"""
+    name, img = _load_source(source)
+    try:
+        items = json.loads(plan); assert isinstance(items, list) and 1 <= len(items) <= 12
+    except Exception:
+        raise HTTPException(400, "plan must be a JSON list of 1-12 {surface, material} items")
+    jobs = []
+    for it in items:
+        sf = SURFDIR / f"{Path(str(it.get('surface', ''))).name}.png"
+        if not sf.is_file():
+            raise HTTPException(400, f"Unknown saved surface: {it.get('surface')}")
+        tex = _material_image(str(it.get("material", "")))
+        if it.get("tint"):
+            try:
+                tc = str(it["tint"]).lstrip("#"); tex = matchmat.recolor(tex, tuple(int(tc[i:i + 2], 16) for i in (0, 2, 4)), 0.8)
+            except Exception:
+                raise HTTPException(400, "Bad tint colour")
+        h, sa, br = float(it.get("hue", 0)), float(it.get("sat", 1)), float(it.get("bright", 1))
+        if h or sa != 1.0 or br != 1.0:
+            tex = matchmat.adjust(tex, max(-180.0, min(h, 180.0)), max(0.0, min(sa, 2.5)), max(0.3, min(br, 1.8)), 1.0)
+        jobs.append((Image.open(sf).convert("L"), tex, float(it.get("scale", 1.0))))
+
+    def work(progress, job):
+        out = img
+        for k, (mk, tex, sc) in enumerate(jobs):
+            mk2 = mk.resize(out.size, Image.LANCZOS)
+            nxt = pipeline.apply_texture(out, mk2, tex, "tile", sc, max(0.0, min(blend, 1.0)), max(0.0, min(keep_shading, 1.0)))
+            if feather > 2.0:
+                nxt = edgemod.edge_blend(out, nxt, mk2, max(0.0, min(feather, 20.0)), 0.0)
+            out = nxt
+            progress(job["total"] / len(jobs))
+        yield _maybe_up(out, upscale), 0, f"{len(jobs)} surfaces re-textured", "materials on several surfaces"
+    return _start_simple_job({"kind": "inpaint", "object": "materials", "source": name}, len(jobs), "Applying materials", work)
 
 
 @app.post("/api/add_text")
@@ -1356,23 +1465,35 @@ def _sheet_page(h, o):
     render = Image.open(OUT / Path(o["url"]).name).convert("RGB"); render.thumbnail((900, 1000))
     pg.paste(render, (60, 160))
     x0 = 60 + render.width + 50; y = 160
-    inp = h.get("input_url") or ""
+    inp = h.get("input_url") or o.get("before") or ""
     if inp and (OUT / Path(inp).name).is_file():
-        im = Image.open(OUT / Path(inp).name).convert("RGB"); im.thumbnail((360, 440))
+        im = Image.open(OUT / Path(inp).name).convert("RGB"); im.thumbnail((330, 380))
         d.text((x0, y), "Your 3D model", fill=(90, 90, 90), font=font(20)); pg.paste(im, (x0, y + 30)); y += im.height + 70
-    d.text((x0, y), "Palette", fill=(90, 90, 90), font=font(20)); y += 30
-    for i, c in enumerate(o.get("swatch", [])[:6]):
-        d.rectangle((x0 + i * 70, y, x0 + i * 70 + 60, y + 60), fill=c, outline=(160, 160, 160))
-    y += 85
+    if o.get("swatch"):
+        d.text((x0, y), "Palette", fill=(90, 90, 90), font=font(20)); y += 30
+        for i, c in enumerate(o.get("swatch", [])[:6]):
+            d.rectangle((x0 + i * 70, y, x0 + i * 70 + 60, y + 60), fill=c, outline=(160, 160, 160))
+        y += 85
     names = {"walls": "Walls", "ceiling": "Soffit", "frames": "Frames", "gate": "Gate", "compound": "Side wall", "railing": "Railing", "ground": "Ground"}
-    d.text((x0, y), "Materials", fill=(90, 90, 90), font=font(20)); y += 30
+    if any((o.get("materials") or {}).get(k) for k in names):
+        d.text((x0, y), "Materials", fill=(90, 90, 90), font=font(20)); y += 30
     for k, lab in names.items():
         v = (o.get("materials") or {}).get(k)
         if v:
             t = v if isinstance(v, str) else ", ".join(b for b in (_color_label(v["color"]) if v.get("color") else "", v.get("texture", ""), v.get("material", "")) if b)
             d.text((x0, y), f"{lab}: {t}"[:46], fill=(30, 30, 30), font=font(20)); y += 28
-    if o.get("structure") is not None:
-        y += 12; d.text((x0, y), f"Structure match {o['structure']}%   Colour match {o['color'] if o.get('color') is not None else 'n/a'}%", fill=(30, 30, 30), font=font(20))
+    from .sheet_text import plain_scores, what_changed
+    import textwrap
+    def para(text, indent=""):
+        nonlocal y
+        for k, line in enumerate(textwrap.wrap(text, 58)):
+            d.text((x0 + (0 if k == 0 else 16), y), (indent if k == 0 else "") + line, fill=(30, 30, 30), font=font(18)); y += 24
+    y += 14; d.text((x0, y), "How close to your model", fill=(90, 90, 90), font=font(20)); y += 30
+    for t, sent in plain_scores(o) or [("", "Edited image: scores apply to full renders only.")]:
+        para((t + ": " if t else "") + sent)
+    y += 10; d.text((x0, y), "What was changed", fill=(90, 90, 90), font=font(20)); y += 30
+    for t in what_changed(o)[:6]:
+        para(t, "- ")
     d.text((60, H - 50), "AI concept for presentation. Final materials and geometry per the 3D model.", fill=(130, 130, 130), font=font(18))
     return pg
 
@@ -1573,13 +1694,39 @@ async def api_detect_arches(source: str = Form(...), arch_kind: str = Form("auto
 
 
 @app.post("/api/styles")
-def api_add_style(label: str = Form(...), prompt: str = Form(...), negative: str = Form(""), replace_base: int = Form(1)):
+def api_add_style(label: str = Form(...), prompt: str = Form(...), negative: str = Form(""), replace_base: int = Form(1), client: str = Form("")):
     """Save your own style (name + description) so it shows up next to the built-in ones."""
     try:
-        key = presetmod.add_custom(label, prompt, negative, bool(replace_base))
+        key = presetmod.add_custom(label, prompt, negative, bool(replace_base), client)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {"key": key, "label": PRESETS[key]["label"]}
+
+
+@app.get("/api/styles/pack")
+def api_style_pack(client: str = ""):
+    from fastapi.responses import Response
+    data = presetmod.export_pack(client.strip())
+    fn = "styles_" + (presetmod._re.sub(r"[^a-z0-9]+", "_", client.lower()).strip("_") or "all") + ".json"
+    return Response(json.dumps(data, indent=1), media_type="application/json", headers={"Content-Disposition": f'attachment; filename="{fn}"'})
+
+
+@app.post("/api/styles/pack")
+async def api_style_pack_import(pack: UploadFile = File(...), client: str = Form("")):
+    try:
+        n = presetmod.import_pack(json.loads((await pack.read()).decode("utf-8", "replace")), client.strip() or None)
+    except (ValueError, json.JSONDecodeError) as e:
+        raise HTTPException(400, str(e) or "This is not a style pack file.")
+    return {"added": n}
+
+
+@app.post("/api/check_image")
+async def api_check_image(image: UploadFile = File(...)):
+    from . import checks
+    try:
+        return checks.check_image(Image.open(io.BytesIO(await image.read())))
+    except Exception:
+        raise HTTPException(400, "This file could not be read as a picture.")
 
 
 @app.delete("/api/styles/{key}")

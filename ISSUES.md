@@ -68,3 +68,16 @@ Issues: (1) a style alone overrides the input's own colours and materials; set c
 ## Round 7: preserve-exactly mode and licence check
 - **Preserve my model exactly** (`app/preserve.py`, `/api/preserve`): no AI. Sky swap, sun/ground shadow, glass reflections on detected arches, light polish. Checked on the SketchUp model: name plate, gate, colours all stay. Honest limits: the result is your model better lit, **not photoreal**; relighting for dusk/golden shifts facade colours (70 % of building pixels unchanged at relight 35 %; lower the slider for more exactness, 89 % for the day look); needs a visible sky; glass reflections only where arches are detected.
 - **Licence check** (`app/licenses.py`, `/api/licenses`, in-app Licences button, `LICENSES.md`, `tools/check_licenses.py`): 13 models re-read live from Hugging Face, all allow commercial use; 8 carry OpenRAIL use restrictions. Models set through environment variables are flagged "not verified". Not legal advice.
+
+## Round 8: items 5-13
+| # | Item | What was built | Honest limits |
+|---|---|---|---|
+| 5 | Photoreal finish without repainting | Preserve mode option "AI redraws the sky" and "AI adds trees": inpainting only outside the building, then your building pixels are pasted back (98 % unchanged in the mock check) | Only run in mock mode here: the inpainting model is large and needs a GPU; real quality unverified |
+| 6 | Per-surface materials in one pass | Objects > "Materials on several saved surfaces at once" (`/api/apply_materials`) | Uses saved surfaces drawn on that image size; no AI |
+| 7 | Wet ground, people, cars, plants | Preserve extras (wet reflective strip; library objects on the ground band) | People/cars/plants need the starter set or your own library |
+| 8 | Plate and gate recovery | **Protect: always put back** (`/api/protect`, `app/protect.py`): paint once, every later styled render gets that area back with the original's detail in the render's own tone (checked on the SketchUp gate: perforated screen returns, stays dark) | Manual painting once per model; not automatic detection |
+| 9 | Per-part colour lock | **Protect: keep my colours here**: colour lock only inside the painted area | same |
+| 10 | Missed arches | Row completion: narrower end arches next to a found group are added (left outer arch now found on the SketchUp render, 5 of 5) | The SketchUp *input* still yields 3 (weak contrast); glass lock uses render + input together |
+| 11 | Result sheet | PDF sheet now has before/after, plain-language scores and a "what was changed" list | |
+| 12 | Upload check | Warnings for small, blurry, line-less, cut-off, no-sky, odd-shaped pictures, shown on upload | Heuristics; thresholds tuned on 3 images |
+| 13 | Client style packs | Styles carry a client name, are grouped by client, and export/import as pack files | |
