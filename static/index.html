@@ -5,6 +5,8 @@
 <script>
 /* Split hosting: this page on a static host (e.g. Vercel), the GPU backend elsewhere. A service worker forwards /api, /outputs
    and /review to APP_CONFIG.apiBase with the login token, so the rest of the page needs no changes. */
+/* before sign-in the page's start-up calls get 401: park them (the page reloads after sign-in) so nothing throws */
+(function(){const f=window.fetch;window.fetch=async function(...a){const r=await f.apply(this,a);const u=String(a[0]&&a[0].url||a[0]);if(r.status===401&&/\/api\//.test(u)&&!/\/api\/(login|signup)/.test(u)&&!window.__signedIn)return new Promise(()=>{});return r}})();
 window.APP_BASE=((window.APP_CONFIG||{}).apiBase||'').replace(/\/$/,'');
 window.APP_READY=(async()=>{
  const base=window.APP_BASE;
@@ -14,18 +16,30 @@ window.APP_READY=(async()=>{
   if(!navigator.serviceWorker.controller){if(!sessionStorage.getItem('swReload')){sessionStorage.setItem('swReload','1');location.reload();await new Promise(()=>{})}}
  }
  try{const r=await fetch('/api/auth_required');const d=await r.json();
-  if(d.required&&!d.authed&&window.APP_BASE){await new Promise(res=>{document.addEventListener('DOMContentLoaded',()=>showLogin(res));if(document.readyState!=='loading')showLogin(res)})}}catch(e){}
+  window.__signedIn=!!d.authed;if(d.required&&!d.authed&&(window.APP_BASE||d.accounts)){await new Promise(res=>{document.addEventListener('DOMContentLoaded',()=>showLogin(res,d));if(document.readyState!=='loading')showLogin(res,d)})}}catch(e){}
 })();
-function showLogin(done){
- if(document.getElementById('loginov'))return;
+function showLogin(done,info){
+ if(document.getElementById('loginov'))return;info=info||{};const acc=!!info.accounts;let signup=false;
  const o=document.createElement('div');o.id='loginov';o.style.cssText='position:fixed;inset:0;background:#0f1115;z-index:99999;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif';
- o.innerHTML='<form style="background:#1b1e25;padding:28px;border-radius:12px;width:min(340px,90vw);color:#e8e8e8"><h3 style="margin:0 0 6px">AI Facade Render Maker</h3><div style="color:#9aa0ac;font-size:13px;margin-bottom:12px">Enter the password to continue.</div><input type="password" id="lpw" autofocus placeholder="Password" style="width:100%;padding:10px;border-radius:8px;border:1px solid #3a3f4b;background:#0f1115;color:#fff"><div id="lerr" style="color:#ff7b7b;font-size:13px;min-height:18px;margin:6px 0"></div><button style="width:100%;padding:10px;border:0;border-radius:8px;background:#e0a458;color:#111;font-weight:600;cursor:pointer">Sign in</button></form>';
- document.body.appendChild(o);
- o.querySelector('form').onsubmit=async ev=>{ev.preventDefault();const fd=new FormData();fd.append('password',document.getElementById('lpw').value);
-  try{const r=await fetch('/api/login',{method:'POST',body:fd});const d=await r.json();if(!r.ok){document.getElementById('lerr').textContent=d.detail||'Wrong password';return}
-   if(window.APP_BASE&&navigator.serviceWorker.controller){await new Promise(ok=>{navigator.serviceWorker.addEventListener('message',m=>{if(m.data&&m.data.type==='token-saved')ok()},{once:true});navigator.serviceWorker.controller.postMessage({type:'token',token:d.token})})}
-   else{localStorage.setItem('authToken',d.token)}
-   location.reload()}catch(e){document.getElementById('lerr').textContent='Cannot reach the server.'}}}
+ const inp='width:100%;padding:10px;border-radius:8px;border:1px solid #3a3f4b;background:#0f1115;color:#fff;margin-bottom:8px';
+ const draw=()=>{o.innerHTML='<form style="background:#1b1e25;padding:28px;border-radius:12px;width:min(360px,90vw);color:#e8e8e8"><h3 style="margin:0 0 6px">AI Facade Render Maker</h3><div style="color:#9aa0ac;font-size:13px;margin-bottom:12px">'+
+  (acc?(signup?'Create your account.':'Sign in to continue.'):'Enter the password to continue.')+'</div>'+
+  (acc?'<input type="email" id="lem" autocomplete="email" placeholder="Email" required style="'+inp+'">':'')+
+  '<input type="password" id="lpw" autocomplete="'+(signup?'new-password':'current-password')+'" placeholder="Password'+(signup?' (8+ characters)':'')+'" required style="'+inp+'">'+
+  (signup?'<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;color:#c5c9d2;margin:4px 0 8px"><input type="checkbox" id="lterms" style="margin-top:2px"><span>I have read and accept the <a href="/terms" target="_blank" style="color:#e0a458">terms of use</a> (model licences, who owns the results).</span></label>':'')+
+  '<div id="lerr" style="color:#ff7b7b;font-size:13px;min-height:18px;margin:6px 0"></div><button style="width:100%;padding:10px;border:0;border-radius:8px;background:#e0a458;color:#111;font-weight:600;cursor:pointer">'+(signup?'Create account':'Sign in')+'</button>'+
+  (acc&&info.signup?'<div style="text-align:center;margin-top:12px;font-size:13px"><a href="#" id="lsw" style="color:#e0a458">'+(signup?'I already have an account':'Create an account')+'</a></div>':'')+'</form>';
+  const sw=o.querySelector('#lsw');if(sw)sw.onclick=e=>{e.preventDefault();signup=!signup;draw()};
+  o.querySelector('form').onsubmit=async ev=>{ev.preventDefault();const err=document.getElementById('lerr');err.textContent='';
+   const fd=new FormData();fd.append('password',document.getElementById('lpw').value);
+   if(acc)fd.append('email',document.getElementById('lem').value);
+   if(signup){if(!document.getElementById('lterms').checked){err.textContent='Please accept the terms of use.';return}fd.append('accept_terms','1')}
+   try{const r=await fetch(signup?'/api/signup':'/api/login',{method:'POST',body:fd});let d={};try{d=await r.json()}catch(e){}
+    if(!r.ok){err.textContent=(typeof d.detail==='string'?d.detail:'')||(acc?'Wrong email or password':'Wrong password');return}
+    if(window.APP_BASE&&navigator.serviceWorker.controller){await new Promise(ok=>{navigator.serviceWorker.addEventListener('message',m=>{if(m.data&&m.data.type==='token-saved')ok()},{once:true});navigator.serviceWorker.controller.postMessage({type:'token',token:d.token})})}
+    else{localStorage.setItem('authToken',d.token)}
+    location.reload()}catch(e){err.textContent='Cannot reach the server.'}}};
+ draw();document.body.appendChild(o);}
 </script>
 <style>
 *{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:#14161a;color:#e8e8ea;display:grid;grid-template-columns:340px 1fr;min-height:100vh}
@@ -78,14 +92,14 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 #o_matgrid figure.on{border-color:#e0a458}#o_matgrid img{width:100%;aspect-ratio:1;object-fit:cover;display:block}#o_matgrid figcaption{padding:1px 3px;font-size:9px;line-height:1.15}
 .mcat{grid-column:1/-1;font-size:10px;color:#9aa0ac;text-transform:uppercase;margin-top:4px}
 #chain{display:flex;gap:6px;align-items:center;margin:0 0 8px;flex-wrap:wrap}#chain img{height:54px;border-radius:6px;border:2px solid transparent;cursor:pointer}#chain img.cur{border-color:#e0a458}#chain button{margin:0;width:auto}
-@media(max-width:820px){body{display:block;grid-template-columns:1fr}aside{border-right:0;border-bottom:1px solid #2b2f38;overflow:visible}main,aside{padding:10px}.row{grid-template-columns:1fr}.tools{flex-wrap:wrap;gap:6px}button,select,input[type=file]{min-height:40px}input[type=range]{min-height:32px}.chips label{padding:8px 10px}figure img,#oc{max-width:100%;height:auto}#mbox{max-width:96vw;overflow:auto}.ba,.cmpgrid{width:92vw}#tour{font-size:13px}#objed canvas{touch-action:none}h1{font-size:18px}details summary{padding:6px 0}}
+@media(max-width:820px){.phoneonly{display:flex!important}body{display:block;grid-template-columns:1fr}aside{border-right:0;border-bottom:1px solid #2b2f38;overflow:visible}main,aside{padding:10px}.row{grid-template-columns:1fr}.tools{flex-wrap:wrap;gap:6px}button,select,input[type=file]{min-height:40px}input[type=range]{min-height:32px}.chips label{padding:8px 10px}figure img,#oc{max-width:100%;height:auto}#mbox{max-width:96vw;overflow:auto}.ba,.cmpgrid{width:92vw}#tour{font-size:13px}#objed canvas{touch-action:none}h1{font-size:18px}details summary{padding:6px 0}}
 </style></head><body>
 <aside>
 <div id="tour" hidden style="position:sticky;top:0;z-index:50;background:#20242c;border:1px solid #e0a458;border-radius:10px;padding:10px 14px;margin-bottom:10px"><b id="tourt"></b><div id="tourb" style="font-size:13px;margin:4px 0 8px"></div><button class="sec" type="button" onclick="tourGo(-1)">Back</button> <button class="sec" type="button" onclick="tourGo(1)" id="tourn">Next</button> <button class="sec" type="button" onclick="tourEnd()">Skip</button></div>
 <h1>AI Facade Render Maker <button class="sec" type="button" onclick="tourStart()" style="font-size:12px;vertical-align:middle">? Guide</button> <button class="sec" type="button" onclick="showLicences()" style="font-size:12px;vertical-align:middle" title="Licences of every model this app uses, and what they allow">Licences</button> <span id="mock" class="badge" hidden>MOCK</span></h1>
 <label style="margin:0 0 8px;text-transform:none;font-size:13px;color:#e8e8ea"><input type="checkbox" id="advtog" style="width:auto" onchange="setAdv(this.checked)"> Show advanced controls</label>
 <div id="setupbar" class="adv"><select id="setups" onchange="loadSetup()"><option value="">Saved setups…</option></select><button class="sec" onclick="saveSetup()">Save</button><button class="sec" onclick="delSetup()">Delete</button><button class="sec" onclick="exportPack()" title="Download all saved setups as a file to share or back up">Export</button><button class="sec" onclick="$('packfile').click()">Import</button><input type=file id="packfile" accept=".json" hidden onchange="importPack_(this.files[0]);this.value=''"></div>
-<label>1 · Input (3D model screenshot)</label><input type="file" id="file" accept="image/*"><div id="upchk" style="font-size:12px;margin-top:4px"></div><div style="font-size:11px;color:#9aa0ac;margin-top:4px">Tip: drop or paste (Ctrl+V) an image anywhere. Using SketchUp? <a href="/api/sketchup_script" download style="color:#e0a458">export script</a> · <a href="/api/sketchup_script?which=idpass" download style="color:#e0a458">ID-pass script</a> (exact material selection).</div>
+<label>1 · Input (3D model screenshot)</label><input type="file" id="file" accept="image/*"><div class="phoneonly" style="display:none;gap:6px;margin-top:6px"><button class="sec" type="button" onclick="$('camfile').click()" style="margin:0">&#128247; Take a photo</button><span style="font-size:11px;color:#9aa0ac;align-self:center">Of a screen or a printed drawing: hold the phone level, fill the frame, avoid glare.</span></div><input type="file" id="camfile" accept="image/*" capture="environment" hidden onchange="takeFile(this.files[0]);this.value=''"><div id="upchk" style="font-size:12px;margin-top:4px"></div><div style="font-size:11px;color:#9aa0ac;margin-top:4px">Tip: drop or paste (Ctrl+V) an image anywhere. Using SketchUp? <a href="/api/sketchup_script" download style="color:#e0a458">export script</a> · <a href="/api/sketchup_script?which=idpass" download style="color:#e0a458">ID-pass script</a> (exact material selection).</div>
 <label>2 · Your changes (prompt)</label>
 <textarea id="prompt" placeholder="e.g. beige plaster, wooden soffit ceiling, hanging swing on terrace, name plate 'Moliya Family'"></textarea>
 <label>Colour combinations <span style="text-transform:none;color:#6b7280">(AI proposes one option per combo; your Customize picks below override them)</span></label><div class="chips cmb" id="combos"></div>
@@ -159,7 +173,7 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 <div class="row"><input type=text id="o_matname" placeholder="Save texture as…"><button class="sec" style="margin:0;width:auto" onclick="saveMat()">Save to library</button></div>
 <label>Keep scene shading <span id="o_ksv">0.8</span></label><input type=range id="o_ks" min="0" max="1" step=".05" value=".8" style="width:100%" oninput="$('o_ksv').textContent=this.value"></div>
 <div id="o_multi" hidden><p class=hint style="font-size:12px;color:#9aa0ac">One pass for several surfaces: pick a material for each saved surface (save surfaces with the Select tool, then Save surface). Leave blank to skip.</p><div id="o_multirows"></div></div>
-<div id="o_rest" hidden><p class=hint style="font-size:12px;color:#9aa0ac">Paint over what the AI lost or changed (name plate, gate, a window). It is copied back exactly from your original model.<br><button class=sec type=button onclick="protectArea('exact')" title="Every later render of this model gets this area put back automatically, in the render's own light">Protect: always put back</button> <button class=sec type=button onclick="protectArea('colour')" title="Every later render keeps your model's colours inside this area">Protect: keep my colours here</button> <button class=sec type=button onclick="protectClear()">Clear protected</button></p></div>
+<div id="o_rest" hidden><p class=hint style="font-size:12px;color:#9aa0ac">Paint over what the AI lost or changed (name plate, gate, a window). It is copied back exactly from your original model.<br><button class=sec type=button onclick="protectArea('exact')" title="Every later render of this model gets this area put back automatically, in the render's own light">Protect: always put back</button> <button class=sec type=button onclick="protectArea('colour')" title="Every later render keeps your model's colours inside this area">Protect: keep my colours here</button> <button class=sec type=button onclick="protectClear()">Clear protected</button><br><button class=sec type=button id="sugbtn" onclick="suggestParts()" title="Finds the gate and the name plate and paints them for you. Check them, fix with the eraser, then press Protect.">&#10024; Suggest gate &amp; name plate</button> <span id="sugnote" style="font-size:12px"></span></p></div>
 <div id="o_txt" hidden><label>Text</label><textarea id="o_text" rows=2 placeholder="Moliya&#10;Family"></textarea>
 <div class="row"><div><label>Font</label><select id="o_font"><option>Serif</option><option>Serif bold</option><option>Italic</option><option>Sans</option><option>Sans bold</option><option>Mono</option></select></div>
 <div><label>Style</label><select id="o_tstyle"><option value="raised">Raised</option><option value="engraved">Engraved</option><option value="flat">Flat</option><option value="glow">Glow</option></select></div></div>
@@ -190,7 +204,7 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 <label style="display:flex;gap:6px;align-items:center;font-size:12px"><input type=checkbox id=pai_tr> AI adds trees beside the building</label>
 <div class=row><div><label>Wet ground</label><input type=range id=pwet min=0 max=100 step=10 value=0></div><div><label>People</label><input type=number id=ppeo min=0 max=12 value=0></div><div><label>Cars</label><input type=number id=pcar min=0 max=6 value=0></div><div><label>Plants</label><input type=number id=ppl min=0 max=12 value=0></div></div>
 <small style="color:#9aa0ac">People, cars and plants come from your Objects library (Objects panel &gt; Install starter set).</small></details></span></label>
-<button id="go">Generate options</button><button id="draft" class="sec" style="width:100%;margin-top:8px" title="Fast preview: no upscale, fewer steps, one option" onclick="run(undefined,undefined,undefined,true)">Quick draft (fast preview)</button><button id="autoset" class="sec" style="width:100%;margin-top:8px" title="Combines palettes, lighting styles and your settings into 5 different looks, scores them, and makes a client link" onclick="autoSet()">Auto: 5 looks + client link</button>
+<button id="walk" class="sec" type="button" style="width:100%;margin-top:8px" title="A short looping clip: day, golden hour, dusk and night with a slow camera push. No AI, no GPU, free of usage limits." onclick="runWalk()">&#127916; Day-to-night video</button><button id="go">Generate options</button><button id="draft" class="sec" style="width:100%;margin-top:8px" title="Fast preview: no upscale, fewer steps, one option" onclick="run(undefined,undefined,undefined,true)">Quick draft (fast preview)</button><button id="autoset" class="sec" style="width:100%;margin-top:8px" title="Combines palettes, lighting styles and your settings into 5 different looks, scores them, and makes a client link" onclick="autoSet()">Auto: 5 looks + client link</button>
 </aside>
 <main><div id="steps3"><span><b>1</b> Upload your 3D screenshot</span><span><b>2</b> Pick colours / looks, press Generate</span><span><b>3</b> Pick a result, then swap sky, apply materials or add objects</span><button class="sec" onclick="this.parentNode.remove();localStorage.setItem('hide3',1)">Got it</button></div>
 <div id="status">Upload a screenshot and press Generate.</div>
@@ -412,8 +426,22 @@ $('cs').oninput=e=>$('csv').textContent=e.target.value;
 $('file').onchange=()=>{if($('file').files[0])loadBg($('file').files[0]);sourceId="";refId=false;const f=$('file').files[0];if(f)$('input').innerHTML=`<figure class=in><img src="${URL.createObjectURL(f)}"><figcaption><b>Input</b></figcaption></figure>`};
 async function upCheck(){const f=$('file').files[0],box=$('upchk');if(!f){box.innerHTML='';return}
  const fd=new FormData();fd.append('image',f);try{const r=await fetch('/api/check_image',{method:'POST',body:fd});const d=await r.json();
-  box.innerHTML=r.ok?(d.ok?'<span style="color:#4cd964">&#10003; Picture looks good for rendering.</span>':d.warnings.map(w=>`<div style="color:#e0a458;margin:2px 0">&#9888; ${escH(w)}</div>`).join('')):`<span style="color:#ff5d5d">${escH(d.detail||'Could not read this file')}</span>`}catch(e){box.innerHTML=''}}
-$('file').addEventListener('change',upCheck);
+  box.innerHTML=r.ok?(d.ok?'<span style="color:#4cd964">&#10003; Picture looks good for rendering.</span>':d.warnings.map(w=>`<div style="color:#e0a458;margin:2px 0">&#9888; ${escH(w)}</div>`).join('')+(d.facts&&d.facts.tilt_deg!=null&&Math.abs(d.facts.tilt_deg)>=1.5?'<button class=sec type=button onclick="straightenInput()" style="margin:4px 0">Straighten</button>':'')):`<span style="color:#ff5d5d">${escH(d.detail||'Could not read this file')}</span>`}catch(e){box.innerHTML=''}}
+$('file').addEventListener('change',async()=>{await upCheck();if(window.__straightNote){$('upchk').insertAdjacentHTML('afterbegin',window.__straightNote);window.__straightNote=''}});
+async function runWalk(){const f=$('file').files[0];const fd=new FormData();if(f&&!sourceId)fd.append('image',f);else if(sourceId)fd.append('source_id',sourceId);else return alert('Choose an input image first');
+ fd.append('relight',$('prx')?$('prx').value/100:0.35);$('walk').disabled=true;$('status').textContent='Making the day-to-night video…';
+ try{const r=await fetch('/api/walkthrough',{method:'POST',body:fd});const d=await r.json();if(!r.ok)throw new Error(d.detail||'failed');sourceId=d.source_id;
+  const base=window.APP_BASE||'';const vid=d.mp4?`<video src="${base+d.mp4}" autoplay loop muted playsinline controls style="width:100%;display:block"></video>`:`<img src="${base+d.gif}" style="width:100%;display:block">`;
+  $('out').insertAdjacentHTML('afterbegin',`<figure style="max-width:560px"><div>${vid}</div><figcaption><b>Day-to-night video</b> · ${d.seconds}s · <a style="color:#e0a458" href="${base+d.gif}" download>GIF</a>${d.mp4?` · <a style="color:#e0a458" href="${base+d.mp4}" download>MP4</a>`:''}</figcaption></figure>`);
+  $('status').textContent='Video ready.'}catch(e){$('status').textContent='Video failed: '+e.message}$('walk').disabled=false}
+async function suggestParts(){if(!sourceId)return alert('Generate or Preserve once first, so the app knows your model.');if(!oimg)return alert('Open the render in this editor first.');
+ const b=$('sugbtn'),n=$('sugnote');b.disabled=true;n.textContent='Looking… (a few seconds)';const fd=new FormData();fd.append('source_id',sourceId);
+ try{const r=await fetch('/api/suggest_parts',{method:'POST',body:fd});const d=await r.json();if(!r.ok)throw new Error(d.detail||'failed');
+  if(!d.parts.length){n.textContent='Nothing clear found: paint the area yourself.';b.disabled=false;return}
+  const x=opaint.getContext('2d');x.globalCompositeOperation='source-over';x.fillStyle='#fff';
+  for(const p of d.parts){const [rx,ry,rw,rh]=p.rel;x.fillRect(rx*opaint.width,ry*opaint.height,rw*opaint.width,rh*opaint.height)}
+  oredraw();n.innerHTML='Painted: '+d.parts.map(p=>p.kind==='gate'?'gate':'name plate').join(' and ')+'. Check it, erase extra bits, then press <b>Protect</b>.'}
+ catch(e){n.textContent='Suggest failed: '+e.message}b.disabled=false}
 async function protectArea(kind){if(!sourceId)return alert('Generate once first, so the app knows your model.');if(!hasPaint()){alert('Paint the area first (name plate, gate, trim...).');return}
  const fd=new FormData();fd.append('source_id',sourceId);fd.append('kind',kind);fd.append('mask',await paintBlob(),'mask.png');
  const r=await fetch('/api/protect',{method:'POST',body:fd});const d=await r.json();$('status').textContent=r.ok?(kind==='exact'?'Saved: this area is put back from your model in every new render.':'Saved: this area keeps your model\'s colours in every new render.'):(d.detail||'Could not save')}
@@ -567,7 +595,7 @@ function projUI(){$('proj').innerHTML='<option value="">All renders</option>'+PR
 // ---------- client review link ----------
 async function share(list,input,title){const fd=new FormData();fd.append('options',JSON.stringify(list));fd.append('input_url',input||'');fd.append('title',title||'Facade concepts');
  const r=await fetch('/api/review/',{method:'POST',body:fd});const d=await r.json();if(!r.ok)return alert(d.detail||'Could not create the link');
- const u=(window.APP_BASE||location.origin)+d.url;try{await navigator.clipboard.writeText(u)}catch(e){}loadReviews();openModal(`<div class=top><b>Client review link</b><button class=sec onclick="closeModal()">Close</button></div><p style="max-width:480px;font-size:13px;color:#9aa0ac">Anyone with this link can view these images, vote and comment. It works without your password. Link copied if your browser allows it.</p><input type=text readonly value="${u}" onclick="this.select()" style="width:min(480px,86vw)"><p><a class=sec style="color:#e0a458" href="${d.url}" target=_blank>Open it</a></p>`)}
+ const u=(window.APP_BASE||location.origin)+d.url;try{await navigator.clipboard.writeText(u)}catch(e){}loadReviews();openModal(`<div class=top><b>Client review link</b><button class=sec onclick="closeModal()">Close</button></div><p style="max-width:480px;font-size:13px;color:#9aa0ac">Anyone with this link can view these images, vote and comment. It works without your password. Link copied if your browser allows it.</p><input type=text readonly value="${u}" onclick="this.select()" style="width:min(480px,86vw)"><p><a class=sec style="color:#e0a458" href="${d.url}" target=_blank>Open it</a> ${shareBtns(d.url,$('proj').value||'')}</p>`)}
 function shareOne(u){const o=REG[u];if(!o)return;share([{url:u,label:o.label}],o.inp,o.label)}
 function shareFavs(){const f=Object.values(FAVS);if(!f.length)return;share(f.map(o=>({url:o.url,label:o.label})),(REG[f[0].url]||{}).inp,'Favourite concepts')}
 
@@ -589,8 +617,14 @@ async function deckFavs(){const f=Object.values(FAVS);if(!f.length)return;const 
  const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='concept_deck.pdf';a.click()}
 async function loadReviews(){const l=await (await fetch('/api/reviews')).json();if(!l.length){$('reviews').innerHTML='<span style="color:#9aa0ac">No links yet. Use Share on a result.</span>';return}
  $('reviews').innerHTML=l.map(r=>`<div class=h style="flex:none;display:block;margin:0 0 8px;font-size:13px;color:#e8e8ea"><b>${escH(r.title)}</b> · v${r.versions} · ${r.options} option(s) · ${r.comments} comment(s) · ${Object.keys(r.votes).length} vote(s)
- <button class=sec onclick="copyLink('${r.url}')">Copy link</button><button class=sec onclick="window.open((window.APP_BASE||'')+'${r.url}')">Open</button><button class=sec onclick="newVersion('${r.token}')" title="Publish your current favourites as a new version on this same link">New version from favourites</button><button class=sec onclick="revoke('${r.token}')">Revoke</button>
+ <button class=sec onclick="copyLink('${r.url}')">Copy link</button>${shareBtns(r.url,r.title)}<button class=sec onclick="window.open((window.APP_BASE||'')+'${r.url}')">Open</button><button class=sec onclick="newVersion('${r.token}')" title="Publish your current favourites as a new version on this same link">New version from favourites</button><button class=sec onclick="revoke('${r.token}')">Revoke</button>
  ${r.requests.map(q=>`<div style="margin:6px 0;padding:6px 8px;background:#3a2d12;border-radius:8px">Change request from <b>${escH(q.name)}</b>: “${escH(q.text)}” <button class=sec onclick="useRequest(${JSON.stringify(q.text).replace(/"/g,'&quot;')})">Use as prompt</button><button class=sec onclick="resolveReq('${r.token}',${q.index})">Mark done</button></div>`).join('')}</div>`).join('')}
+function shareMsg(title){return 'Here are the facade concepts'+(title?' for '+title:'')+' - you can view, vote and comment: '}
+function shareWA(u,t){window.open('https://wa.me/?text='+encodeURIComponent(shareMsg(t)+(window.APP_BASE||location.origin)+u),'_blank','noopener')}
+function shareMail(u,t){location.href='mailto:?subject='+encodeURIComponent('Facade concepts'+(t?' - '+t:''))+'&body='+encodeURIComponent(shareMsg(t)+'\n\n'+(window.APP_BASE||location.origin)+u)}
+async function shareNative(u,t){const url=(window.APP_BASE||location.origin)+u;try{await navigator.share({title:'Facade concepts'+(t?' - '+t:''),text:shareMsg(t),url})}catch(e){}}
+function shareBtns(u,t){const a=JSON.stringify(u).replace(/"/g,'&quot;'),b=JSON.stringify(t||'').replace(/"/g,'&quot;');
+ return `<button class=sec onclick="shareWA(${a},${b})">WhatsApp</button><button class=sec onclick="shareMail(${a},${b})">Email</button>`+(navigator.share?`<button class=sec onclick="shareNative(${a},${b})">Share…</button>`:'')}
 async function copyLink(u){const full=(window.APP_BASE||location.origin)+u;try{await navigator.clipboard.writeText(full);$('status').textContent='Link copied: '+full}catch(e){prompt('Copy this link:',full)}}
 async function revoke(t){if(!confirm('Revoke this link? The client will no longer be able to open it.'))return;await fetch('/api/reviews/'+t,{method:'DELETE'});loadReviews()}
 async function resolveReq(t,i){const fd=new FormData();fd.append('index',i);await fetch(`/api/reviews/${t}/resolve`,{method:'POST',body:fd});loadReviews()}
@@ -602,11 +636,46 @@ loadReviews();
 // ---------- ease of use ----------
 function setAdv(on){document.body.classList.toggle('adv-off',!on);localStorage.setItem('adv',on?1:0);$('advtog').checked=on}
 setAdv(localStorage.getItem('adv')==='1');if(localStorage.getItem('hide3')&&$('steps3'))$('steps3').remove();
-function takeFile(f){if(!f||!f.type.startsWith('image/'))return;const dt=new DataTransfer();dt.items.add(f);$('file').files=dt.files;$('file').onchange()}
+async function shrinkPhoto(f){ /* phone photos are 5-12 MB: shrink to 3000 px JPEG before upload */
+ if(f.size<4e6&&f.type!=='image/heic')return f;try{const bm=await createImageBitmap(f,{imageOrientation:'from-image'});const k=Math.min(1,3000/Math.max(bm.width,bm.height));
+  const c=document.createElement('canvas');c.width=Math.round(bm.width*k);c.height=Math.round(bm.height*k);c.getContext('2d').drawImage(bm,0,0,c.width,c.height);
+  const b=await new Promise(r=>c.toBlob(r,'image/jpeg',.92));return b?new File([b],(f.name||'photo').replace(/\.\w+$/,'')+'.jpg',{type:'image/jpeg'}):f}catch(e){return f}}
+async function takeFile(f){if(!f||!f.type.startsWith('image/'))return;f=await shrinkPhoto(f);const dt=new DataTransfer();dt.items.add(f);$('file').files=dt.files;$('file').dispatchEvent(new Event('change'))}
+async function straightenInput(){const f=$('file').files[0];if(!f)return;const fd=new FormData();fd.append('image',f);$('upchk').textContent='Straightening…';
+ const r=await fetch('/api/straighten',{method:'POST',body:fd});if(!r.ok){$('upchk').textContent='Could not straighten this picture.';return}
+ const b=await r.blob();const deg=r.headers.get('X-Straightened-Degrees');const nf=new File([b],'straightened.jpg',{type:'image/jpeg'});const dt=new DataTransfer();dt.items.add(nf);$('file').files=dt.files;$('file').dispatchEvent(new Event('change'));
+ window.__straightNote='<div style="color:#4cd964">&#10003; Straightened by '+deg+'&deg;.</div>'}
 document.addEventListener('dragover',e=>{e.preventDefault();document.body.classList.add('dz')});
 document.addEventListener('dragleave',e=>{if(!e.relatedTarget)document.body.classList.remove('dz')});
 document.addEventListener('drop',e=>{e.preventDefault();document.body.classList.remove('dz');takeFile(e.dataTransfer.files[0])});
 document.addEventListener('paste',e=>{const it=[...(e.clipboardData?.items||[])].find(i=>i.type.startsWith('image/'));if(it)takeFile(it.getAsFile())});
 document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'&&!$('go').disabled)run()});
 </script><div id="modal" onclick="if(event.target.id==='modal')closeModal()"><div id="mbox"></div></div>
+<script>
+/* Accounts: usage chip (plan, AI images left, upgrade, sign out) and a clear message when the monthly allowance is used up. */
+(function(){
+ const _f=window.fetch;
+ window.fetch=async function(...a){const r=await _f.apply(this,a);
+  if(r.status===402){r.clone().json().then(d=>{acctNote(d.detail||'Monthly allowance used up.',true);acctRefresh()}).catch(()=>{})}
+  if(r.ok&&/\/api\/(generate|inpaint|preserve)/.test(String(a[0]&&a[0].url||a[0])))setTimeout(acctRefresh,500);
+  return r};
+ function acctNote(t,warn){let n=document.getElementById('acctnote');if(!n){n=document.createElement('div');n.id='acctnote';n.style.cssText='position:fixed;right:16px;bottom:16px;max-width:360px;padding:12px 14px;border-radius:10px;z-index:9999;font-size:13px;cursor:pointer';n.onclick=()=>n.remove();document.body.appendChild(n)}
+  n.style.background=warn?'#5a1f1f':'#1b3a2a';n.style.color='#fff';n.textContent=t;setTimeout(()=>n&&n.remove(),12000)}
+ async function acctRefresh(){
+  let m;try{const r=await _f('/api/me');if(!r.ok)return;m=await r.json();if(!m.email)return}catch(e){return}
+  let c=document.getElementById('acct');
+  if(!c){c=document.createElement('div');c.id='acct';c.style.cssText='position:fixed;top:10px;right:12px;z-index:9000;background:#1c1f25;border:1px solid #333845;border-radius:99px;padding:5px 12px;font-size:12px;color:#c5c9d2;display:flex;gap:10px;align-items:center';document.body.appendChild(c)}
+  const left=m.remaining===null?'unlimited':m.remaining+' of '+m.limit+' AI images left';
+  c.innerHTML='<span title="'+m.email+'"><b>'+m.plan_label+'</b> · '+left+'</span>'+(m.billing&&m.plan==='free'?'<a href="#" id="acup" style="color:#e0a458">Upgrade</a>':'')+'<a href="#" id="aclo" style="color:#9aa0ac">Sign out</a>';
+  const up=document.getElementById('acup');if(up)up.onclick=async e=>{e.preventDefault();const pl=Object.keys(m.plans).filter(k=>k!=='free');const pick=pl.length>1?prompt('Plan? '+pl.join(' / '),pl[0]):pl[0];if(!pick)return;const fd=new FormData();fd.append('plan',pick);const r=await _f('/api/billing/checkout',{method:'POST',body:fd});const d=await r.json();if(r.ok&&d.url)location.href=d.url;else acctNote(d.detail||'Billing is not available.',true)};
+  document.getElementById('aclo').onclick=async e=>{e.preventDefault();await _f('/api/logout',{method:'POST'});localStorage.removeItem('authToken');
+   if(window.APP_BASE&&navigator.serviceWorker.controller){navigator.serviceWorker.controller.postMessage({type:'token',token:''})}
+   location.reload()};
+ }
+ window.acctRefresh=acctRefresh;
+ (window.APP_READY||Promise.resolve()).then(acctRefresh);
+ setInterval(acctRefresh,60000);
+ if(/billing=success/.test(location.search))setTimeout(()=>acctNote('Thanks! Your plan updates in a moment.'),800);
+})();
+</script>
 </body></html>

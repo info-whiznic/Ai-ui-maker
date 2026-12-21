@@ -1074,7 +1074,7 @@ def test_login_token_and_guard(monkeypatch):
     monkeypatch.setattr(main, "APP_PASSWORD", "s3cret")
     c = TestClient(main.app)
     assert c.get("/api/health").json()["ok"] is True                           # open for host health checks
-    assert c.get("/api/auth_required").json() == {"required": True, "authed": False}
+    a = c.get("/api/auth_required").json(); assert a["required"] is True and a["authed"] is False and a["accounts"] is False
     assert c.get("/api/config").status_code == 401
     r = c.get("/api/config", headers={"Origin": "https://x.vercel.app"})
     assert r.status_code == 401 and "www-authenticate" not in {k.lower() for k in r.headers}   # no browser popup cross-site
@@ -1106,3 +1106,209 @@ def test_static_files_for_split_hosting():
     import json, pathlib
     v = json.loads((pathlib.Path(__file__).resolve().parent.parent / "vercel.json").read_text())
     assert v["outputDirectory"] == "static" and "API_BASE" in v["buildCommand"]
+
+
+def _accounts_client(monkeypatch, tmp_path, plan_units=None):
+    from fastapi.testclient import TestClient
+    from app import main, accounts
+    monkeypatch.setattr(main, "ACC", accounts.Accounts(tmp_path / "acc.db"))
+    monkeypatch.setattr(main, "ALLOW_SIGNUP", True)
+    main._login_hits.clear()
+    return TestClient(main.app), main
+
+
+def _signup(c, email, pw="longpassword1"):
+    r = c.post("/api/signup", data={"email": email, "password": pw, "accept_terms": 1})
+    assert r.status_code == 200, r.text
+    return {"Authorization": "Bearer " + r.json()["token"]}
+
+
+def test_accounts_signup_login_terms(monkeypatch, tmp_path):
+    c, main = _accounts_client(monkeypatch, tmp_path)
+    assert c.get("/api/config").status_code == 401
+    assert c.get("/").status_code == 200 and "Terms of use" in c.get("/terms").text and "OpenRAIL" in c.get("/terms").text
+    assert c.post("/api/signup", data={"email": "a@b.co", "password": "longpassword1", "accept_terms": 0}).status_code == 400   # must accept
+    assert c.post("/api/signup", data={"email": "bad", "password": "longpassword1", "accept_terms": 1}).status_code == 400
+    assert c.post("/api/signup", data={"email": "a@b.co", "password": "short", "accept_terms": 1}).status_code == 400
+    h = _signup(c, "a@b.co")
+    assert c.post("/api/signup", data={"email": "A@b.co", "password": "longpassword1", "accept_terms": 1}).status_code == 400   # duplicate
+    assert c.get("/api/config", headers=h).status_code == 200
+    me = c.get("/api/me", headers=h).json(); assert me["email"] == "a@b.co" and me["plan"] == "free" and me["limit"] == 15
+    assert c.post("/api/login", data={"email": "a@b.co", "password": "nope"}).status_code == 401
+    r = c.post("/api/login", data={"email": "a@b.co", "password": "longpassword1"}); assert r.status_code == 200 and "facade_session" in r.headers.get("set-cookie", "")
+    assert c.get("/api/me").status_code == 200                      # the cookie alone is enough (page, images, downloads)
+    c.cookies.clear(); assert c.get("/api/me").status_code == 401
+    import base64
+    assert c.get("/api/me", headers={"Authorization": "Basic " + base64.b64encode(b"a@b.co:longpassword1").decode()}).status_code == 200
+
+
+def test_accounts_data_is_separate(monkeypatch, tmp_path):
+    c, main = _accounts_client(monkeypatch, tmp_path)
+    ha, hb = _signup(c, "a@b.co"), _signup(c, "b@b.co")
+    r = c.post("/api/generate", headers=ha, files={"image": ("a.png", _png(_building_img()), "image/png")}, data={"presets": "dusk", "autocrop": "0", "upscale": "0"})
+    jid, sid = r.json()["job_id"], r.json()["source_id"]
+    j = _wait_h(c, jid, ha); assert j["status"] == "done"
+    url = j["options"][0]["url"]
+    assert c.get(url, headers=ha).status_code == 200
+    assert c.get(url, headers=hb).status_code == 404                 # B cannot open A's render
+    assert c.get(f"/api/jobs/{jid}", headers=hb).status_code == 404  # nor see or cancel A's job
+    assert c.post(f"/api/jobs/{jid}/cancel", headers=hb).status_code == 404
+    assert c.get("/api/history", headers=hb).json() == [] and len(c.get("/api/history", headers=ha).json()) == 1
+    assert c.post("/api/generate", headers=hb, data={"source_id": sid, "presets": "dusk"}).status_code == 400   # A's uploaded model is not B's
+    # styles are per user
+    key = c.post("/api/styles", headers=ha, data={"label": "Only A", "prompt": "rajasthani haveli, pink sandstone"}).json()["key"]
+    assert key in c.get("/api/config", headers=ha).json()["presets"] and key not in c.get("/api/config", headers=hb).json()["presets"]
+    # a review link made by A opens WITHOUT login and still finds A's images
+    tok = c.post("/api/review/", headers=ha, data={"title": "t", "options": __import__("json").dumps([{"url": url, "label": "x"}])}).json()["token"]
+    assert c.get(f"/api/review/{tok}").status_code == 200 and c.get(f"/api/review/{tok}/image/0").status_code == 200
+    assert c.get("/api/review/", headers=hb).json() == [] if c.get("/api/review/", headers=hb).status_code == 200 else True
+
+
+def _wait_h(c, jid, h, n=150):
+    import time
+    for _ in range(n):
+        j = c.get(f"/api/jobs/{jid}", headers=h).json()
+        if j.get("status") in ("done", "error", "cancelled"):
+            return j
+        time.sleep(0.2)
+    return j
+
+
+def test_accounts_quota_charges_and_refunds(monkeypatch, tmp_path):
+    c, main = _accounts_client(monkeypatch, tmp_path)
+    h = _signup(c, "q@b.co")
+    uid = main.ACC.by_email("q@b.co")["id"]
+    monkeypatch.setenv("PLANS_JSON", '{"free": {"label": "Free", "units": 2}}')
+    d = {"presets": "dusk,day,golden", "autocrop": "0", "upscale": "0"}
+    files = {"image": ("a.png", _png(_building_img()), "image/png")}
+    r = c.post("/api/generate", headers=h, files=files, data=d)               # 3 images > allowance of 2
+    assert r.status_code == 402 and "Preserve" in r.json()["detail"]
+    r = c.post("/api/generate", headers=h, files={"image": ("a.png", _png(_building_img()), "image/png")}, data={**d, "presets": "dusk,day"})
+    assert r.status_code == 200 and _wait_h(c, r.json()["job_id"], h)["status"] == "done" and main.ACC.used(uid) == 2
+    assert c.get("/api/me", headers=h).json()["remaining"] == 0
+    r = c.post("/api/preserve", headers=h, files={"image": ("a.png", _png(_building_img()), "image/png")}, data={"looks": "day"})   # no-AI: always free
+    assert r.status_code == 200 and main.ACC.used(uid) == 2
+    r = c.post("/api/preserve", headers=h, files={"image": ("a.png", _png(_building_img()), "image/png")}, data={"looks": "day", "ai_sky": 1})
+    assert r.status_code == 402
+    main.ACC.set_plan(uid, "pro"); monkeypatch.delenv("PLANS_JSON")
+    assert c.get("/api/me", headers=h).json()["limit"] == 300
+    main.ACC.refund(uid, 1); assert main.ACC.used(uid) == 1
+
+
+def test_accounts_admin_and_stripe_webhook(monkeypatch, tmp_path):
+    import json, time, hmac, hashlib
+    c, main = _accounts_client(monkeypatch, tmp_path)
+    monkeypatch.setattr(main, "ADMIN_EMAILS", {"boss@b.co"})
+    hb, hu = _signup(c, "boss@b.co"), _signup(c, "user@b.co")
+    assert c.get("/api/admin/users", headers=hu).status_code == 403
+    assert len(c.get("/api/admin/users", headers=hb).json()) == 2
+    assert c.get("/api/me", headers=hb).json()["limit"] is None                 # admin: unlimited
+    assert c.post("/api/admin/plan", headers=hb, data={"email": "user@b.co", "plan": "studio"}).status_code == 200
+    assert c.get("/api/me", headers=hu).json()["plan"] == "studio"
+    uid = main.ACC.by_email("user@b.co")["id"]; main.ACC.set_plan(uid, "free")
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test")
+    ev = json.dumps({"type": "checkout.session.completed", "data": {"object": {"client_reference_id": uid, "customer": "cus_1", "metadata": {"plan": "pro"}}}}).encode()
+    ts = str(int(time.time())); sig = hmac.new(b"whsec_test", ts.encode() + b"." + ev, hashlib.sha256).hexdigest()
+    assert c.post("/api/billing/webhook", content=ev, headers={"Stripe-Signature": f"t={ts},v1=00"}).status_code == 400
+    assert c.post("/api/billing/webhook", content=ev, headers={"Stripe-Signature": f"t={ts},v1={sig}"}).status_code == 200
+    assert main.ACC.get(uid)["plan"] == "pro" and main.ACC.get(uid)["stripe_customer"] == "cus_1"
+    end = json.dumps({"type": "customer.subscription.deleted", "data": {"object": {"customer": "cus_1"}}}).encode()
+    sig2 = hmac.new(b"whsec_test", ts.encode() + b"." + end, hashlib.sha256).hexdigest()
+    assert c.post("/api/billing/webhook", content=end, headers={"Stripe-Signature": f"t={ts},v1={sig2}"}).status_code == 200
+    assert main.ACC.get(uid)["plan"] == "free"
+    assert c.post("/api/billing/checkout", headers=hu, data={"plan": "pro"}).status_code == 400      # no Stripe key set
+
+
+def test_gpu_slots_run_jobs_in_parallel(monkeypatch):
+    import threading, time
+    from app import pipeline
+    monkeypatch.setenv("MOCK_SLOTS", "2")
+    pipeline.reset_slots()
+    seen, lock, peak, cur = [], threading.Lock(), [0], [0]
+
+    def work():
+        with pipeline.device_slot() as d:
+            with lock:
+                cur[0] += 1; peak[0] = max(peak[0], cur[0]); seen.append(d)
+            time.sleep(0.2)
+            with lock:
+                cur[0] -= 1
+
+    ts = [threading.Thread(target=work) for _ in range(4)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert peak[0] == 2 and set(seen) == {0, 1}
+    monkeypatch.delenv("MOCK_SLOTS"); pipeline.reset_slots()
+    assert pipeline.current_dev() is None
+
+
+def _building_img(rot=0.0):
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (900, 1100), (150, 190, 230)); d = ImageDraw.Draw(im)
+    for i in range(5):
+        d.rectangle([150 + i * 130, 200, 250 + i * 130, 950], fill=(200, 170, 140), outline=(30, 30, 30), width=3)
+    d.rectangle([120, 150, 800, 980], outline=(20, 20, 20), width=4)
+    return im.rotate(rot, resample=Image.BICUBIC, fillcolor=(150, 190, 230)) if rot else im
+
+
+def test_tilt_detected_and_straightened(client):
+    import io, numpy as np
+    from app import checks
+    straight = checks.check_image(_building_img())["facts"]["tilt_deg"]
+    tilted = checks.check_image(_building_img(4.0))
+    assert abs(straight or 0) < 1.0
+    assert abs(abs(tilted["facts"]["tilt_deg"]) - 4.0) < 1.2
+    assert any("tilted" in w for w in tilted["warnings"])
+    b = io.BytesIO(); _building_img(4.0).save(b, "PNG")
+    r = client.post("/api/straighten", files={"image": ("a.png", b.getvalue(), "image/png")})
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    from PIL import Image
+    after = checks.check_image(Image.open(io.BytesIO(r.content)))["facts"]["tilt_deg"]
+    assert abs(after or 0) < 1.2
+
+
+def test_dark_and_screen_photo_warnings():
+    from PIL import Image
+    from app import checks
+    dark = Image.new("RGB", (800, 800), (20, 20, 20))
+    assert any("dark" in w for w in checks.check_image(dark)["warnings"])
+    scr = Image.new("RGB", (800, 800), (10, 10, 10)); scr.paste(Image.new("RGB", (500, 500), (230, 230, 230)), (150, 150))
+    assert any("photo of a screen" in w for w in checks.check_image(scr)["warnings"])
+
+
+def test_walkthrough_makes_looping_gif(client):
+    import io
+    from PIL import Image
+    b = io.BytesIO(); _building_img().save(b, "PNG")
+    r = client.post("/api/walkthrough", files={"image": ("a.png", b.getvalue(), "image/png")},
+                    data={"looks": "day,golden,dusk,night", "seconds": "2", "width": "480"})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["looks"] == ["day", "golden", "dusk", "night"] and d["frames"] >= 16
+    g = client.get(d["gif"]); assert g.status_code == 200
+    im = Image.open(io.BytesIO(g.content)); assert im.n_frames == d["frames"] and im.size[0] == 480
+    if d["mp4"]:
+        m = client.get(d["mp4"]); assert m.status_code == 200 and len(m.content) > 1000
+    assert client.post("/api/walkthrough", data={}).status_code == 400
+
+
+def test_grade_sky_recolours_blue_ai_sky_to_golden():
+    import numpy as np
+    from PIL import Image
+    from app import preserve
+    blue = Image.new("RGB", (200, 200), (60, 140, 220)); m = np.zeros((200, 200), bool); m[:120] = True
+    g = np.array(preserve.grade_sky(blue, m, "golden"))
+    assert g[110, 100, 0] > g[110, 100, 2]                 # near the horizon: warm (red above blue)
+    assert (g[150] == np.array(blue)[150]).all()           # outside the mask untouched
+    d = np.array(preserve.grade_sky(blue, m, "day")); assert d[10, 100, 2] > d[10, 100, 0]   # day stays blue
+
+
+def test_suggest_parts_endpoint_uses_detector(client, monkeypatch):
+    import io
+    from app import parts
+    monkeypatch.setattr(parts, "suggest", lambda im: [{"kind": "gate", "box": [100, 600, 200, 300], "score": 0.9},
+                                                      {"kind": "plate", "box": [20, 700, 60, 40], "score": 0.8}])
+    b = io.BytesIO(); _building_img().save(b, "PNG")
+    sid = client.post("/api/walkthrough", files={"image": ("a.png", b.getvalue(), "image/png")}, data={"seconds": "2", "width": "480"}).json()["source_id"]
+    d = client.post("/api/suggest_parts", data={"source_id": sid}).json()
+    assert [p["kind"] for p in d["parts"]] == ["gate", "plate"] and abs(d["parts"][0]["rel"][0] - 100 / 900) < 1e-6
+    assert client.post("/api/suggest_parts", data={"source_id": "nope"}).status_code == 400

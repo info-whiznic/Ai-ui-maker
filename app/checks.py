@@ -40,8 +40,64 @@ def check_image(im):
     facts["sky_share"] = round(float(frac * 100), 1)
     if frac < 0.01:
         warn.append("No sky found at the top. Preserve-exactly mode and Sky swap need a visible sky (you can still click the sky yourself in the Objects panel).")
+    # phone photos: slanted verticals, a screen photographed in a dark room, too dark / burnt-out light
+    tilt = estimate_tilt_image(im)
+    facts["tilt_deg"] = tilt
+    if tilt is not None and abs(tilt) >= 1.5:
+        warn.append(f"The picture is tilted by about {abs(tilt):.1f} degrees (walls should be upright). Use Straighten, or hold the phone level and square to the screen.")
+    lum = float(g.mean()); facts["brightness"] = round(lum, 1)
+    if lum < 55:
+        warn.append("The picture is very dark. Raise the screen brightness or turn on a light, then take it again.")
+    elif float((g > 250).mean()) > 0.25 and lum > 200:
+        warn.append("Large parts are burnt-out white (glare or overexposure). Move so the screen does not reflect a light, or lower the exposure.")
+    hh, ww = g.shape; m = max(2, int(0.06 * min(hh, ww)))
+    ring = np.r_[g[:m].ravel(), g[-m:].ravel(), g[:, :m].ravel(), g[:, -m:].ravel()]
+    centre = g[hh // 4: 3 * hh // 4, ww // 4: 3 * ww // 4]
+    if ring.mean() < 45 and centre.mean() > 2.2 * max(ring.mean(), 1):
+        warn.append("This looks like a photo of a screen (dark frame around a bright picture). Crop to just the model, or better, export the image from SketchUp.")
     ratio = W / H
     if ratio > 2.2 or ratio < 0.45:
         warn.append("Very wide or very tall picture. Crop around the building (auto-crop does this by default for the styled mode).")
     facts["aspect"] = round(ratio, 2)
     return {"ok": not warn, "warnings": warn, "facts": facts}
+
+
+def estimate_tilt(g):
+    """Median slant (degrees, + = leaning clockwise) of the long near-vertical lines; None if there are too few to say."""
+    h, w = g.shape
+    e = cv2.Canny(cv2.GaussianBlur(g, (0, 0), 1.2), 50, 130)
+    lines = cv2.HoughLinesP(e, 1, np.pi / 360, threshold=60, minLineLength=int(0.12 * h), maxLineGap=int(0.01 * h))
+    if lines is None:
+        return None
+    ang, wt = [], []
+    for x1, y1, x2, y2 in lines.reshape(-1, 4):
+        dx, dy = x2 - x1, y2 - y1
+        a = np.degrees(np.arctan2(dx, dy if dy != 0 else 1e-6))
+        if a > 90: a -= 180
+        if a < -90: a += 180
+        if abs(a) <= 12:
+            ang.append(a); wt.append(np.hypot(dx, dy))
+    if len(ang) < 4:
+        return None
+    o = np.argsort(ang); ang = np.array(ang)[o]; wt = np.array(wt)[o]
+    cw = np.cumsum(wt); return round(float(ang[np.searchsorted(cw, cw[-1] / 2)]), 1)
+
+
+def straighten(im, deg):
+    """Rotate so the walls stand upright, then crop the empty corners away."""
+    im = ImageOps.exif_transpose(im).convert("RGB")
+    W, H = im.size
+    r = im.rotate(-deg, resample=Image.BICUBIC, expand=False, fillcolor=(0, 0, 0))
+    t = np.radians(abs(deg)); c = int(np.ceil((W * np.sin(t) + H * np.sin(t)) / 2)) + 1
+    return r.crop((c, c, W - c, H - c)) if c * 2 < min(W, H) // 2 else r
+
+
+def estimate_tilt_image(im):
+    """Tilt of a PIL picture, always measured on the same 900 px version so the check and Straighten agree."""
+    g = cv2.cvtColor(np.array(im.convert("RGB")), cv2.COLOR_RGB2GRAY)
+    mh, mw = int(g.shape[0] * 0.06), int(g.shape[1] * 0.06)
+    g = g[mh:-mh, mw:-mw]                 # skip the frame: rotated corners and screen bezels make fake slanted lines
+    sc = 900 / max(g.shape)
+    if sc < 1:
+        g = cv2.resize(g, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA)
+    return estimate_tilt(g)

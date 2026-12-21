@@ -81,3 +81,51 @@ Issues: (1) a style alone overrides the input's own colours and materials; set c
 | 11 | Result sheet | PDF sheet now has before/after, plain-language scores and a "what was changed" list | |
 | 12 | Upload check | Warnings for small, blurry, line-less, cut-off, no-sky, odd-shaped pictures, shown on upload | Heuristics; thresholds tuned on 3 images |
 | 13 | Client style packs | Styles carry a client name, are grouped by client, and export/import as pack files | |
+
+## Real AI-sky check (SketchUp input, "golden", SD1.5 inpainting, CPU, 27 steps, ~5 min)
+- Building: 100 % of pixels unchanged (pasted back). Passed.
+- Sky: came out a bright daytime blue with clouds, **not golden hour** — the prompt does not steer the colour enough. **Fixed (round 9):** after the AI draws the sky it is re-coloured to the look's palette (`preserve.grade_sky`), keeping the AI's cloud shapes. Checked on the saved real result for golden, dusk, night and day; not re-run through the model.
+- Faint seam at the far right edge and clouds behind the side wall. Open.
+
+## Mobile upload (round 9)
+- Added: "Take a photo" button (phone camera, `capture=environment`), phone photos shrunk to 3000 px before upload, upload check now warns about tilt, too dark, glare/burnt-out, and photos of a screen; one-tap Straighten (`/api/straighten`, up to 15°).
+- Tested with a Pixel-7-sized browser and synthetic tilted images only. Not tested on a real phone, with real screen photos, or HEIC files (Safari normally converts to JPEG on upload; a raw HEIC would be rejected).
+- Straighten fixes tilt only, not perspective (a photo taken from below or at an angle still has converging walls): retake square-on.
+
+## Day-to-night video (round 9)
+- `/api/walkthrough` + "Day-to-night video" button: day, golden, dusk, night from Preserve frames, cross-faded with a slow push-in; GIF (640 px, ~10 MB for 6 s) and MP4 (full width, ~1.4 MB, needs ffmpeg: added to Dockerfile and Modal image). About 10 s on CPU. No AI, no usage charge.
+- Limitation: the building itself is only dimmed, not lit. At "night" there are no glowing windows or lamps, so it reads as a dim day facade under a night sky. Window glow / lamp light would be the next step.
+- Not tested on a real phone or in Safari (MP4 autoplay needs muted + playsinline, which is set).
+
+## Pilot, round 9 (4 models, real CPU, no GPU renders)
+Models: SketchUp screenshot (wide), apartment render, white massing sketch (700x525), the Moliya reference render. Steps run through the real API: upload check, Preserve (day/golden/dusk/night, autocrop), arch detection, day-to-night video, phone simulation (3 deg tilt + dimmed) with Straighten.
+Not covered: styled AI renders (hours on CPU), SDXL, real phones, real customers' files. Only 3 of these are building models; the 4th is a finished render.
+
+| Model | Preserve (4 looks) | Video | Result |
+|---|---|---|---|
+| SketchUp wide | 8.6 s | 1.0 s | shape kept 100 %, 3 arches glass-lit |
+| Apartment | 11.2 s | 7.5 s | shape kept 100 %, 3 arches |
+| Massing sketch | 2.1 s | 1.8 s | shape kept 100 %, no arches (correct) |
+| Moliya render | 8.8 s | 6.2 s | shape kept 100 %, 6 arches |
+
+Broke and fixed:
+1. **Massing sketch got "glass reflections on 3 arched openings"** (false arches on stairs / roof lines of the auto-cropped picture). Fixed: arches that overlap each other sideways are rejected, and Preserve only adds glass reflections when 3 or more arches are found.
+2. **"17 % / 1 % unchanged" at dusk/night looked like damage.** It is the lighting changing colours on purpose. Labels now also say "shape kept 100 %", and the PDF sheet explains the lower number.
+3. **Straighten and the upload check disagreed** (different image sizes: one found 3 deg, the other 0 deg; one had the wrong sign on a tree-heavy render). Both now use one measurement that ignores the outer 6 % of the frame. Re-checked on 4 images at -4, -2, 3 and 5 deg: within 0.4 deg.
+
+Still open:
+- Night looks like a dim day facade (no window glow or lamps).
+- Arch count on the apartment is 3, though more arches are visible; glass lighting covers only those found.
+- Tilt not found on the wide SketchUp screenshot once dimmed (building is a small part of the frame); perspective sketches (massing) give no tilt at all, which is right.
+- Massing sketch input: Preserve at "night" keeps 0.9 % of pixels because a white building is turned dark grey. It is what a night look should do, but it is a strong change.
+
+## Gate and name-plate suggestion (round 9, item 8)
+- Two edge/colour heuristics failed on all 4 test pictures (picked jali panels, bushes, stair lines). Replaced by CLIP (`openai/clip-vit-base-patch32`, MIT) scoring windows over the ground-floor band: `app/parts.py`, `/api/suggest_parts`, button "Suggest gate & name plate" in the Protect panel (paints the areas; the user checks and presses Protect).
+- Results: SketchUp "Sweet Home": gate right, plate right (box slightly tall). Moliya render: plate right (box a bit wide), gate found (box grown to the whole door; not re-checked after the last size cap). Apartment: left arched door as "gate", the small house-number plate as "plate" (both plausible). Massing sketch: nothing suggested (correct).
+- ~15-20 s per picture on CPU (about 60 s with the model's first load); needs internet once to download the ~600 MB model. Not tested on GPU. Always a suggestion: the plate often has a box bigger than the lettering.
+- The browser button was only checked for loading without errors in mock mode (the model is not run there); the paint-on-canvas step has not been clicked through.
+
+## Small arches on the SketchUp input (round 9, item 9)
+- Cause: the two end arches (a smaller left one, the door arch on the right) have outlines only partly visible, so their outline match scored 0.09-0.12 against a 0.08 limit.
+- Fix: a second chance in `finish._detect_kind`: weaker matches (up to 0.15) may only complete a row of arches already found (same sill line, similar size, next to the row, not overlapping) and must differ clearly from the wall (contrast 14+).
+- Result: SketchUp input 3 of 5 -> 5 of 5; apartment input 6; massing sketch still 0. The boxes sit roughly on the openings (left box a bit short, right box covers the arch top as well as the door): good enough for glass lighting, check by eye before relying on exact edges.

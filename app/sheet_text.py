@@ -11,8 +11,12 @@ def plain_scores(o):
     out = []
     lay, st, co = o.get("layout"), o.get("structure"), o.get("color")
     m = re.search(r"([\d.]+)% unchanged", o.get("label", ""))
+    sk = re.search(r"shape kept ([\d.]+)%", o.get("label", ""))
     if m:
-        out.append(("Faithfulness", f"{m.group(1)}% of your model's pixels are untouched: this image is your model with new sky, light and shadow, not a re-drawing."))
+        out.append(("Faithfulness", f"{m.group(1)}% of your model's pixels are untouched: this image is your model with new sky, light and shadow, not a re-drawing."
+                    + (" Evening and night looks change colours on purpose, so this number is lower there." if float(m.group(1)) < 60 else "")))
+    if sk and lay is None:
+        out.append(("Shape kept " + sk.group(1) + "%", "Walls, openings and roofline sit where your model has them."))
     if lay is not None:
         out.append(("Layout " + str(round(lay)) + "%", {"excellent": "Walls, openings and roofline sit exactly where your model has them.",
                     "good": "The overall shape matches your model; small shifts only.", "fair": "The shape is recognisable but some parts moved.",

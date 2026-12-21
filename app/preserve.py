@@ -11,6 +11,23 @@ from PIL import Image
 from . import finish, segment, shadows, sky as skymod, glass as glassmod
 
 
+_ARCH_CACHE = {}
+
+
+def _arches_cached(img):
+    """Arch detection is the slow part (seconds) and identical for every look of the same picture: remember the last few."""
+    import hashlib
+    key = (img.size, hashlib.md5(img.convert("RGB").tobytes()).hexdigest())
+    if key not in _ARCH_CACHE:
+        if len(_ARCH_CACHE) >= 4:
+            _ARCH_CACHE.pop(next(iter(_ARCH_CACHE)))
+        boxes, kind = finish.detect_arches(img, return_kind=True)
+        if len(boxes) < 3:          # a real arched facade has a row of 3+; one or two matches are usually stairs, roof lines or trim
+            boxes, kind = [], None
+        _ARCH_CACHE[key] = (boxes, kind)
+    return _ARCH_CACHE[key]
+
+
 def building_mask(img, sky_mask=None):
     """1 = building/ground area (not sky)."""
     sm = sky_mask if sky_mask is not None else segment.auto_sky(img)[0]
@@ -50,7 +67,7 @@ def preserve(img, look="day", relight=0.35, shadow=True, glass=0.3, polish=0.25,
         info["notes"].append("Sun and ground shadow added.")
     if glass > 0:
         try:
-            boxes, kind = finish.detect_arches(img, return_kind=True)
+            boxes, kind = _arches_cached(img)
         except Exception:
             boxes, kind = [], None
         if boxes:
@@ -80,6 +97,33 @@ SKY_PROMPT = {
 }
 
 
+def grade_sky(img, sky_mask, look, strength=None):
+    """The inpainting model follows the look's colour only weakly (a "golden hour" prompt came back plain blue). Re-colour the sky to
+    the look's palette (top -> horizon gradient) and keep the AI's own cloud shapes as light/dark detail on top."""
+    strength = {"day": 0.35, "overcast": 0.8}.get(look, 0.92) if strength is None else strength
+    W, H = img.size
+    m = (np.array(sky_mask.resize((W, H), Image.NEAREST)) > 127) if not isinstance(sky_mask, np.ndarray) else sky_mask.astype(bool)
+    if m.sum() < 100 or strength <= 0:
+        return img
+    a = np.array(img.convert("RGB")).astype(np.float32)
+    mf = m.astype(np.float32)
+    k = max(15, (min(W, H) // 6) | 1)
+    low = np.stack([cv2.GaussianBlur(a[..., c] * mf, (0, 0), k / 3) for c in range(3)], -1)
+    wgt = cv2.GaussianBlur(mf, (0, 0), k / 3)[..., None]
+    low = low / np.maximum(wgt, 1e-3)
+    detail = a - low                                           # cloud shapes: signed light/dark around the local mean
+    _, top, hor, _, _, _, _ = skymod.SKIES[look]
+    ys = np.where(m.any(1))[0]; y0, y1 = ys.min(), ys.max()
+    t = np.clip((np.arange(H, dtype=np.float32) - y0) / max(1, y1 - y0), 0, 1)[:, None, None] ** 0.8
+    target = np.array(top, np.float32) * (1 - t) + np.array(hor, np.float32) * t
+    target = np.repeat(target, W, axis=1)
+    lum = lambda x: x @ np.array([0.299, 0.587, 0.114], np.float32)
+    # clouds keep their own brightness pattern but take the look's colour: bright cloud parts glow warm, shadows stay deep
+    graded = target + detail * 0.9
+    out = a * (1 - strength * mf[..., None]) + graded * (strength * mf[..., None])
+    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
+
+
 def ai_environment(img, look="day", sky=True, trees=False, engine="sd15", seed=7, progress=None):
     """Preserve mode with AI only OUTSIDE the building: the sky (and optionally tree rows beside the building) are redrawn
     by the inpainting model, then your original building pixels are pasted back on top so they cannot change.
@@ -95,7 +139,8 @@ def ai_environment(img, look="day", sky=True, trees=False, engine="sd15", seed=7
         m = cv2.erode(sky_m.astype(np.uint8), np.ones((5, 5), np.uint8))   # stay 2 px off the building outline
         base = pipeline.inpaint(base, Image.fromarray(m * 255), SKY_PROMPT.get(look, SKY_PROMPT["day"]) + ", seamless, no buildings, no text",
                                 "building, house, wall, text, watermark, people, frame", engine, seeds=(seed,), progress=progress, label="sky")[0]
-        notes.append(f"Sky redrawn by AI ({look}).")
+        base = grade_sky(base, m.astype(bool), look)
+        notes.append(f"Sky redrawn by AI ({look}) and colour-matched to the look.")
     elif sky:
         notes.append("No sky found at the top, so the sky was kept.")
     if trees:

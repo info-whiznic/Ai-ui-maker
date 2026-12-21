@@ -1,6 +1,6 @@
 # GPU image: docker build -t facade-maker . && docker run --gpus all -p 8000:8000 -v hf:/data/hf -v out:/data/outputs facade-maker
 FROM pytorch/pytorch:2.3.1-cuda12.1-cudnn8-runtime
-RUN apt-get update && apt-get install -y --no-install-recommends libglib2.0-0 fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends libglib2.0-0 fonts-dejavu-core ffmpeg && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
