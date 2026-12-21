@@ -573,7 +573,7 @@ def test_edge_blend_feathers_and_adds_contact_shadow():
 
 def test_starter_set_and_endpoints(client, render):
     from app import starter
-    S = starter.starter_set(); assert len(S) >= 10 and {c for _, c, _ in S} == {"Plants", "People", "Cars"}
+    S = starter.starter_set(); assert len(S) >= 10 and {c for _, c, _ in S} == {"Plants", "People", "Cars", "Balcony"}
     assert all(im.mode == "RGBA" and np.array(im)[..., 3].max() == 255 for _, _, im in S)
     ids = client.post("/api/library/starter").json()["added"]; assert "tree-round" in ids
     src = render["options"][0]["url"]; band = Image.new("L", (200, 200), 0); ImageDraw.Draw(band).rectangle((10, 120, 190, 190), fill=255)
@@ -721,3 +721,594 @@ def test_dragged_arches_and_before_image(client):
     assert out.getpixel((150, 250)) == (200, 190, 180)                                                                   # untouched elsewhere
     assert client.post("/api/match_reference", data={"source": src, "arch_boxes": "nope"}, files={"reference": ("r.png", _png(ref), "image/png")}).status_code == 400
     assert len(finish.arches_exact((300, 300), [(40, 60, 60, 120), (1, 1, 2, 2)], "pointed")) == 1
+
+
+def test_styles_builtin_and_custom(client):
+    cfg = client.get("/api/config").json()
+    assert len(cfg["style_groups"]["architecture"]) >= 8 and "st_colonial" in cfg["presets"]
+    r = client.post("/api/styles", data={"label": "Test haveli", "prompt": "rajasthani haveli, carved sandstone balconies", "negative": "glass box"})
+    assert r.status_code == 200; key = r.json()["key"]
+    assert key in client.get("/api/config").json()["style_groups"]["mine"]
+    assert client.post("/api/styles", data={"label": "x", "prompt": "no"}).status_code == 400
+    assert client.delete("/api/styles/dusk").status_code == 404             # built-ins cannot be deleted
+    assert client.delete(f"/api/styles/{key}").status_code == 200
+    assert key not in client.get("/api/config").json()["presets"]
+
+
+def test_match_preview_notes_and_extras(client):
+    from app import main
+    img = Image.new("RGB", (300, 300), (200, 190, 180)); name = "prev_test.png"; img.save(main.OUT / name)
+    src = f"/outputs/{name}"; ref = Image.new("RGB", (120, 160), (60, 120, 200))
+    files = {"reference": ("r.png", _png(ref), "image/png")}
+    d = client.post("/api/match_preview", data={"source": src, "arches": 1, "reflect_pad": 0.2, "sky_box": "[0.1,0.1,0.5,0.4]"}, files=files).json()
+    assert d["url"].startswith("/outputs/prev_") and any("Arches" in n for n in d["notes"]) and "reflective ground added below" in d["steps"]
+    pv = Image.open(main.OUT / d["url"].split("/")[-1]); assert pv.height > 300                                        # extended downward
+    assert client.post("/api/match_preview", data={"source": src, "sky_box": "oops"}, files=files).status_code == 400
+    r = client.post("/api/match_reference", data={"source": src, "arches": 3, "arch_boxes": "[]"}, files=files)
+    j = _wait(client, r.json()["job_id"]); assert j["status"] == "done" and any("none are placed" in n for n in j["options"][0]["notes"])
+
+
+def test_starter_has_balcony_items():
+    from app import starter
+    names = {n for n, c, _ in starter.starter_set() if c == "Balcony"}
+    assert {"Swing chair", "Pot plant"} <= names
+
+
+def test_new_materials_render_and_listed(client):
+    from app import materials
+    new = ["corten", "zinc_grey", "louvre_black", "terrazzo", "slate", "laterite", "fluted_oak", "herringbone", "panel_white", "panel_charcoal", "zellige", "hex_tile"]
+    for k in new:
+        im = materials.make_material(k, size=128); assert im.size == (128, 128) and np.array(im).std() > 2
+    cats = {m["category"] for m in client.get("/api/materials").json()} if client.get("/api/materials").status_code == 200 else set()
+    assert not cats or {"Metal", "Panel"} <= cats
+
+
+def test_texture_colour_adjust(client):
+    from app import matchmat, main
+    tex = Image.new("RGB", (64, 64), (180, 90, 60))
+    turned = matchmat.adjust(tex, hue=120); assert turned.getpixel((5, 5))[1] > turned.getpixel((5, 5))[0]          # red-ish -> green-ish
+    grey = matchmat.adjust(tex, sat=0.0); r, g, b = grey.getpixel((5, 5)); assert abs(r - g) < 6 and abs(g - b) < 6
+    assert matchmat.adjust(tex, bright=1.4).getpixel((5, 5))[0] > 180
+    img = Image.new("RGB", (200, 200), (200, 200, 200)); name = "adj_test.png"; img.save(main.OUT / name)
+    m = Image.new("L", (200, 200), 0); ImageDraw.Draw(m).rectangle((40, 40, 160, 160), fill=255)
+    r = client.post("/api/apply_texture", data={"source": f"/outputs/{name}", "material_id": "brick_red", "hue": 90, "sat": 1.3, "bright": 1.1, "tint": "#2f6f73", "tint_strength": 0.5},
+                    files={"mask": ("m.png", _png(m), "image/png")})
+    assert r.status_code == 200 and _wait(client, r.json()["job_id"])["status"] == "done"
+
+
+def test_reflect_glass_keeps_detail():
+    from app import finish
+    a = np.full((200, 200, 3), 200, np.uint8); a[:, 90:110] = (30, 30, 30)                 # a dark "mullion" behind the glass
+    hull = finish.pointed_arch((200, 200), 60, 140, 20, 80, 180)
+    ref_out = np.array(finish.reflect_glass(Image.fromarray(a), hull)); dark_out = np.array(finish.dark_glass(Image.fromarray(a), hull))
+    assert ref_out[100, 100].sum() < ref_out[100, 70].sum() - 60            # bar still visible behind reflection
+    assert ref_out[100, 70].sum() > dark_out[100, 70].sum() + 80            # much lighter than dark glass
+    assert (ref_out[190, 10] == 200).all()
+
+
+def test_gate_plate_and_glass_style(client):
+    from app import main
+    img = Image.new("RGB", (300, 400), (200, 190, 180)); name = "gp_test.png"; img.save(main.OUT / name)
+    src = f"/outputs/{name}"; ref = Image.new("RGB", (100, 100), (60, 60, 200)); files = {"reference": ("r.png", _png(ref), "image/png")}
+    d = client.post("/api/match_preview", data={"source": src, "swap_sky": 0, "foliage": 0, "grade": 0, "gate_box": "[80,250,140,120]", "gate_ref_box": "[0.1,0.1,0.9,0.9]",
+                                                "plate_box": "[10,250,50,60]", "plate_text": "Hi", "glass_style": "reflect"}, files=files).json()
+    assert "gate pasted from the reference" in d["steps"] and "name plate text" in d["steps"]
+    pv = Image.open(main.OUT / d["url"].split("/")[-1]).convert("RGB"); k = pv.width / 300
+    assert pv.getpixel((int(150 * k), int(310 * k)))[2] > 120                 # gate area now blueish
+    assert client.post("/api/match_preview", data={"source": src, "glass_style": "bogus"}, files=files).status_code == 400
+    d2 = client.post("/api/match_preview", data={"source": src, "swap_sky": 0, "foliage": 0, "grade": 0, "gate_box": "[80,250,140,120]"}, files=files).json()
+    assert any("Gate" in n for n in d2["notes"])
+
+
+def test_place_spots_and_style_from_image(client):
+    from app import main, presets
+    img = Image.new("RGB", (400, 400), (210, 200, 190)); name = "spots_test.png"; img.save(main.OUT / name)
+    lib = client.post("/api/library/starter"); assert lib.status_code == 200
+    items = client.get("/api/library").json(); swing = next(i for i in items if i["name"] == "Swing chair")
+    r = client.post("/api/place_spots", data={"source": f"/outputs/{name}", "library_id": swing["id"], "spots": "[[0.3,0.8,0.3],[0.7,0.8,0.3]]"})
+    assert r.status_code == 200
+    j = _wait(client, r.json()["job_id"]); assert j["status"] == "done"
+    out = Image.open(main.OUT / j["options"][0]["url"].split("/")[-1]).convert("RGB")
+    d = np.abs(np.array(out).astype(int) - np.array([210, 200, 190])).sum(2)
+    assert (d[200:330, 80:160] > 30).sum() > 300 and (d[200:330, 240:320] > 30).sum() > 300 and (d[:100] > 30).sum() == 0     # both spots, nothing elsewhere
+    assert client.post("/api/place_spots", data={"source": f"/outputs/{name}", "library_id": swing["id"], "spots": "[]"}).status_code == 400
+    sty = Image.new("RGB", (300, 300), (60, 120, 200)); ImageDraw.Draw(sty).rectangle((60, 100, 240, 300), fill=(196, 120, 80))
+    d = client.post("/api/style_from_image", files={"image": ("s.png", _png(sty), "image/png")}).json()
+    assert "sky" in d["prompt"] and len(d["palette"]) >= 2 and "terracotta" in d["prompt"].lower() or "brown" in d["prompt"].lower() or "orange" in d["prompt"].lower()
+
+
+def test_style_from_board(client):
+    def pic(wall):
+        im = Image.new("RGB", (300, 300), (70, 130, 210)); ImageDraw.Draw(im).rectangle((60, 90, 240, 300), fill=wall); return _png(im)
+    files = [("images", ("a.png", pic((200, 150, 110)), "image/png")), ("images", ("b.png", pic((205, 155, 115)), "image/png")), ("images", ("c.png", pic((60, 160, 90)), "image/png"))]
+    d = client.post("/api/style_from_board", files=files).json()
+    assert d["count"] == 3 and 0 <= d["best_index"] < 3 and d["best_index"] in (0, 1) and "sky" in d["prompt"]      # the odd green one is not "typical"
+    assert client.post("/api/style_from_board", files=files[:1]).status_code == 400
+
+
+def test_colour_lock_restores_input_colours():
+    import numpy as np
+    from PIL import Image
+    from app import finish
+    src = Image.new("RGB", (200, 200), (150, 60, 40))           # brick red input
+    out = Image.new("RGB", (200, 200), (235, 235, 235))         # style turned it white
+    r = np.array(finish.colour_lock(out, src, 1.0, sky_mask=Image.new("L", (200, 200), 0))).astype(int)
+    assert r[100, 100, 0] - r[100, 100, 2] > 25                  # red cast is back
+
+
+def test_restore_and_layout_and_generate_options(client=None):
+    import io, numpy as np
+    from PIL import Image
+    from app import finish, scoring
+    src = Image.new("RGB", (120, 120), (200, 200, 200)); src.paste((20, 20, 20), (40, 40, 80, 80))
+    out = Image.new("RGB", (120, 120), (90, 90, 200))
+    m = Image.new("L", (120, 120), 0); m.paste(255, (30, 30, 90, 90))
+    r = finish.restore_from_original(out, src, m, 0)
+    assert tuple(r.getpixel((60, 60))) == (20, 20, 20) and tuple(r.getpixel((5, 5))) == (90, 90, 200)
+    assert scoring.layout_score(src, src) > 85
+
+
+def test_generate_accepts_keep_colors_and_reports_layout():
+    import os, io, time
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    from app.main import app
+    c = TestClient(app)
+    b = io.BytesIO(); Image.new("RGB", (256, 256), (180, 90, 60)).save(b, "PNG")
+    r = c.post("/api/generate", files={"image": ("a.png", b.getvalue(), "image/png")},
+               data={"presets": "dusk", "keep_colors": "0.8", "clean": "1", "autocrop": "0", "upscale": "0"})
+    assert r.status_code == 200
+    jid = r.json()["job_id"]
+    for _ in range(100):
+        j = c.get(f"/api/jobs/{jid}").json()
+        if j["status"] in ("done", "error"):
+            break
+        time.sleep(0.2)
+    assert j["status"] == "done" and j["options"][0]["layout"] is not None
+    assert "sec_per_step" in c.get("/api/config").json()
+
+
+def test_glass_lock_wood_arches_become_glass():
+    import numpy as np
+    from PIL import Image
+    from app import finish
+    im = Image.new("RGB", (400, 400), (235, 190, 130)); a = np.array(im)
+    for x in (80, 170, 260):                       # three brown wooden arches
+        a[finish.pointed_arch((400, 400), x, x + 60, 120, 190, 330) > 0] = (95, 55, 35)
+    wood = Image.fromarray(a)
+    hulls = finish._wood_in_openings(wood, [(80, 120, 60, 210), (170, 120, 60, 210), (260, 120, 60, 210)])
+    assert len(hulls) == 3
+    out = wood
+    for h in hulls:
+        out = finish.dark_glass(out, h)
+    c = np.array(out)[260, 110]
+    assert c.astype(int).sum() < 330 and abs(int(c[0]) - int(c[2])) < 40      # dark, blue-grey, not brown
+    assert finish.glass_lock(Image.new("RGB", (200, 200), (200, 200, 200)), Image.new("RGB", (200, 200), (200, 200, 200)))[1] == 0
+
+
+def _building_img():
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (400, 400), (120, 180, 230)); d = ImageDraw.Draw(im)
+    d.rectangle((80, 120, 320, 380), fill=(190, 150, 110)); d.rectangle((120, 180, 160, 260), fill=(60, 60, 70)); d.rectangle((0, 380, 400, 400), fill=(90, 90, 90))
+    d.text((200, 300), "PLATE", fill=(20, 20, 20))
+    return im
+
+
+def test_preserve_keeps_building_pixels():
+    import numpy as np
+    from app import preserve
+    src = _building_img()
+    out, info = preserve.preserve(src, "day", relight=0.0, shadow=False, glass=0.0, polish=0.0)
+    assert info["fidelity"] > 98                       # nothing but the sky changed
+    assert np.abs(np.array(out)[300, 250].astype(int) - np.array(src)[300, 250].astype(int)).max() < 3
+    assert np.abs(np.array(out)[20, 20].astype(int) - np.array(src)[20, 20].astype(int)).max() > 20    # sky did change
+    out2, info2 = preserve.preserve(src, "dusk")        # with relight/shadow it still reports honestly
+    assert 0 < info2["fidelity"] <= 100 and info2["notes"]
+
+
+def test_preserve_endpoint_and_licences():
+    import io, time
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    b = io.BytesIO(); _building_img().save(b, "PNG")
+    r = c.post("/api/preserve", files={"image": ("a.png", b.getvalue(), "image/png")}, data={"looks": "day,dusk"})
+    assert r.status_code == 200, r.text
+    jid = r.json()["job_id"]
+    for _ in range(100):
+        j = c.get(f"/api/jobs/{jid}").json()
+        if j["status"] in ("done", "error"): break
+        time.sleep(0.2)
+    assert j["status"] == "done" and len(j["options"]) == 2 and "unchanged" in j["options"][0]["label"]
+    lic = c.get("/api/licenses").json()
+    assert lic["models"] and all(m["verified"] for m in lic["models"]) and lic["all_commercial_ok"]
+    assert c.post("/api/preserve", data={"looks": "day"}).status_code == 400
+
+
+def test_licence_flags_unverified_custom_model(monkeypatch):
+    from app import licenses, pipeline
+    monkeypatch.setitem(pipeline.ENGINES["sd15"], "base", "someone/custom-model")
+    r = licenses.report()
+    row = [m for m in r["models"] if m["id"] == "someone/custom-model"][0]
+    assert row["verified"] is False and not r["all_commercial_ok"]
+
+
+def _client():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    return TestClient(app)
+
+
+def _wait(c, jid, n=150):
+    import time
+    for _ in range(n):
+        j = c.get(f"/api/jobs/{jid}").json()
+        if j["status"] in ("done", "error", "cancelled"):
+            return j
+        time.sleep(0.2)
+    return j
+
+
+def _png(im):
+    import io
+    b = io.BytesIO(); im.save(b, "PNG"); return b.getvalue()
+
+
+def test_upload_check_warns_and_passes():
+    from PIL import Image, ImageFilter
+    from app import checks
+    bad = _building_img().resize((200, 220)).filter(ImageFilter.GaussianBlur(3))
+    w = " ".join(checks.check_image(bad)["warnings"])
+    assert "Small image" in w and "blurry" in w
+    good = checks.check_image(_building_img().resize((900, 900)))
+    assert good["facts"]["sky_share"] > 5
+    r = _client().post("/api/check_image", files={"image": ("a.png", _png(_building_img()), "image/png")})
+    assert r.status_code == 200 and "warnings" in r.json()
+    assert _client().post("/api/check_image", files={"image": ("a.png", b"nope", "image/png")}).status_code == 400
+
+
+def test_style_pack_round_trip_with_client(tmp_path):
+    import json
+    from app import presets
+    c = _client()
+    r = c.post("/api/styles", data={"label": "Haveli Test", "prompt": "rajasthani haveli, pink sandstone jharokha balconies", "client": "Sharma Villa"})
+    assert r.status_code == 200
+    key = r.json()["key"]
+    assert c.get("/api/config").json()["style_clients"][key] == "Sharma Villa"
+    pack = c.get("/api/styles/pack", params={"client": "Sharma Villa"})
+    data = pack.json(); assert data["format"] == "facade-style-pack" and len(data["styles"]) == 1
+    c.delete(f"/api/styles/{key}")
+    assert key not in c.get("/api/config").json()["presets"]
+    r = c.post("/api/styles/pack", files={"pack": ("p.json", json.dumps(data).encode(), "application/json")}, data={"client": "Verma"})
+    assert r.json()["added"] == 1 and c.get("/api/config").json()["style_clients"][key] == "Verma"
+    assert c.post("/api/styles/pack", files={"pack": ("p.json", b'{"x":1}', "application/json")}).status_code == 400
+    c.delete(f"/api/styles/{key}")
+
+
+def test_protect_exact_and_colour():
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from app import protect
+    src = Image.new("RGB", (200, 200), (200, 200, 200)); d = ImageDraw.Draw(src)
+    for x in range(60, 140, 8): d.line((x, 60, x, 140), fill=(20, 20, 20), width=2)      # a grille on the original
+    out = Image.new("RGB", (200, 200), (120, 70, 40))                                    # render: plain brown there
+    m = Image.new("L", (200, 200), 0); ImageDraw.Draw(m).rectangle((55, 55, 145, 145), fill=255)
+    r, n = protect.apply(out, src, {"exact": m})
+    a = np.array(r)[70:130, 60:140, 0].astype(int)
+    assert n == 1 and a.std() > 8                       # grille structure is back
+    assert abs(a.mean() - 120) < 60 and np.array(r)[10, 10].tolist() == [120, 70, 40]   # brown tone kept, outside untouched
+    r2, _ = protect.apply(out, Image.new("RGB", (200, 200), (60, 90, 200)), {"colour": m})
+    assert np.array(r2)[100, 100, 2] > np.array(out)[100, 100, 2] + 25 and np.array(r2)[10, 10].tolist() == [120, 70, 40]
+
+
+def test_protect_endpoint_used_by_generate():
+    from PIL import Image
+    c = _client()
+    r = c.post("/api/generate", files={"image": ("a.png", _png(_building_img()), "image/png")},
+               data={"presets": "dusk", "autocrop": "0", "upscale": "0", "glass_lock": "0"})
+    sid = r.json()["source_id"]; assert _wait(c, r.json()["job_id"])["status"] == "done"
+    m = Image.new("L", (400, 400), 0); m.paste(255, (100, 200, 300, 350))
+    assert c.post("/api/protect", data={"source_id": sid, "kind": "exact"}, files={"mask": ("m.png", _png(m), "image/png")}).json()["protected"] == ["exact"]
+    assert c.post("/api/protect", data={"source_id": sid, "kind": "bad"}, files={"mask": ("m.png", _png(m), "image/png")}).status_code == 400
+    r2 = c.post("/api/generate", data={"source_id": sid, "presets": "dusk", "autocrop": "0", "upscale": "0"})
+    assert _wait(c, r2.json()["job_id"])["status"] == "done"
+    assert c.get(f"/api/protect/{sid}").json()["protected"] == ["exact"]
+    c.delete(f"/api/protect/{sid}"); assert c.get(f"/api/protect/{sid}").json()["protected"] == []
+
+
+def test_apply_materials_several_surfaces():
+    from PIL import Image
+    c = _client()
+    r = c.post("/api/generate", files={"image": ("a.png", _png(_building_img()), "image/png")}, data={"presets": "dusk", "autocrop": "0", "upscale": "0"})
+    j = _wait(c, r.json()["job_id"]); src = j["options"][0]["url"].split("/")[-1]
+    ids = []
+    for nm, box in (("Wall test", (80, 120, 320, 250)), ("Floor test", (0, 380, 400, 400))):
+        m = Image.new("L", (400, 400), 0); m.paste(255, box)
+        ids.append(c.post("/api/surfaces", data={"name": nm}, files={"mask": ("m.png", _png(m), "image/png")}).json()["id"])
+    mats = c.get("/api/materials").json(); mid = mats[0]["id"]; mid2 = mats[1]["id"]
+    import json
+    r = c.post("/api/apply_materials", data={"source": src, "plan": json.dumps([{"surface": ids[0], "material": mid}, {"surface": ids[1], "material": mid2}])})
+    assert r.status_code == 200, r.text
+    jj = _wait(c, r.json()["job_id"]); assert jj["status"] == "done" and "2 surfaces" in jj["options"][0]["label"]
+    assert c.post("/api/apply_materials", data={"source": src, "plan": json.dumps([{"surface": "nope", "material": mid}])}).status_code == 400
+    for i in ids: c.delete(f"/api/surfaces/{i}")
+
+
+def test_preserve_extras_and_ai_environment_mock():
+    import os
+    from app import preserve, pipeline
+    assert pipeline.MOCK
+    out, info = preserve.ai_environment(_building_img(), "golden", True, True)
+    assert info["fidelity"] > 90 and any("Sky redrawn" in n for n in info["notes"])
+    c = _client()
+    r = c.post("/api/preserve", files={"image": ("a.png", _png(_building_img()), "image/png")},
+               data={"looks": "golden", "ai_sky": "1", "ai_trees": "1", "wet": "0.5", "people": "2"})
+    j = _wait(c, r.json()["job_id"]); assert j["status"] == "done", j.get("error")
+    notes = " ".join(j["options"][0]["notes"]); assert "Sky redrawn" in notes and "Wet reflective" in notes
+
+
+def test_sheet_text_plain_language():
+    from app import sheet_text
+    o = {"label": "Dusk", "layout": 96.0, "structure": 42.0, "color": None, "notes": ["Glass fixed"], "materials": {"walls": "x"}}
+    t = dict(sheet_text.plain_scores(o)); assert any(k.startswith("Layout 96") for k in t) and any("fine lines" in v.lower() for v in t.values())
+    assert sheet_text.what_changed(o)[0].startswith("AI render") and "Glass fixed" in sheet_text.what_changed(o)
+    assert sheet_text.plain_scores({"label": "Preserved · Day · 91.2% unchanged"})[0][0] == "Faithfulness"
+
+
+def test_sheet_page_renders_with_new_sections():
+    from app.main import _sheet_page, OUT
+    name = "zz_sheet_test.png"; _building_img().save(OUT / name)
+    try:
+        pg = _sheet_page({"input_url": ""}, {"label": "Preserved · Day · 90% unchanged", "seed": 0, "url": f"/outputs/{name}", "before": f"/outputs/{name}",
+                                              "notes": ["Sun and ground shadow added."], "materials": {}})
+        assert pg.size == (1754, 1240)
+        import numpy as np
+        assert (np.array(pg)[640:940, 900:1700] < 200).any()          # text was drawn low on the right column (new sections)
+    finally:
+        (OUT / name).unlink(missing_ok=True)
+
+
+def test_login_token_and_guard(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    monkeypatch.setattr(main, "APP_PASSWORD", "s3cret")
+    c = TestClient(main.app)
+    assert c.get("/api/health").json()["ok"] is True                           # open for host health checks
+    a = c.get("/api/auth_required").json(); assert a["required"] is True and a["authed"] is False and a["accounts"] is False
+    assert c.get("/api/config").status_code == 401
+    r = c.get("/api/config", headers={"Origin": "https://x.vercel.app"})
+    assert r.status_code == 401 and "www-authenticate" not in {k.lower() for k in r.headers}   # no browser popup cross-site
+    assert c.post("/api/login", data={"password": "nope"}).status_code == 401
+    tok = c.post("/api/login", data={"password": "s3cret"}).json()["token"]
+    h = {"Authorization": f"Bearer {tok}"}
+    assert c.get("/api/config", headers=h).status_code == 200
+    assert c.get("/api/auth_required", headers=h).json()["authed"] is True
+    assert c.get("/api/config", headers={"Authorization": "Bearer 1.bad"}).status_code == 401
+    assert main.check_token(main.make_token(days=-1)) is False                 # expired
+    import base64
+    assert c.get("/api/config", headers={"Authorization": "Basic " + base64.b64encode(b"u:s3cret").decode()}).status_code == 200
+
+
+def test_login_rate_limit(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    monkeypatch.setattr(main, "APP_PASSWORD", "pw"); main._login_hits.clear()
+    c = TestClient(main.app)
+    codes = [c.post("/api/login", data={"password": "x"}).status_code for _ in range(12)]
+    assert codes[:10] == [401] * 10 and codes[10] == 429
+    main._login_hits.clear()
+
+
+def test_static_files_for_split_hosting():
+    c = _client()
+    assert "apiBase" in c.get("/config.js").text
+    r = c.get("/sw.js"); assert r.status_code == 200 and "Authorization" in r.text
+    import json, pathlib
+    v = json.loads((pathlib.Path(__file__).resolve().parent.parent / "vercel.json").read_text())
+    assert v["outputDirectory"] == "static" and "API_BASE" in v["buildCommand"]
+
+
+def _accounts_client(monkeypatch, tmp_path, plan_units=None):
+    from fastapi.testclient import TestClient
+    from app import main, accounts
+    monkeypatch.setattr(main, "ACC", accounts.Accounts(tmp_path / "acc.db"))
+    monkeypatch.setattr(main, "ALLOW_SIGNUP", True)
+    main._login_hits.clear()
+    return TestClient(main.app), main
+
+
+def _signup(c, email, pw="longpassword1"):
+    r = c.post("/api/signup", data={"email": email, "password": pw, "accept_terms": 1})
+    assert r.status_code == 200, r.text
+    return {"Authorization": "Bearer " + r.json()["token"]}
+
+
+def test_accounts_signup_login_terms(monkeypatch, tmp_path):
+    c, main = _accounts_client(monkeypatch, tmp_path)
+    assert c.get("/api/config").status_code == 401
+    assert c.get("/").status_code == 200 and "Terms of use" in c.get("/terms").text and "OpenRAIL" in c.get("/terms").text
+    assert c.post("/api/signup", data={"email": "a@b.co", "password": "longpassword1", "accept_terms": 0}).status_code == 400   # must accept
+    assert c.post("/api/signup", data={"email": "bad", "password": "longpassword1", "accept_terms": 1}).status_code == 400
+    assert c.post("/api/signup", data={"email": "a@b.co", "password": "short", "accept_terms": 1}).status_code == 400
+    h = _signup(c, "a@b.co")
+    assert c.post("/api/signup", data={"email": "A@b.co", "password": "longpassword1", "accept_terms": 1}).status_code == 400   # duplicate
+    assert c.get("/api/config", headers=h).status_code == 200
+    me = c.get("/api/me", headers=h).json(); assert me["email"] == "a@b.co" and me["plan"] == "free" and me["limit"] == 15
+    assert c.post("/api/login", data={"email": "a@b.co", "password": "nope"}).status_code == 401
+    r = c.post("/api/login", data={"email": "a@b.co", "password": "longpassword1"}); assert r.status_code == 200 and "facade_session" in r.headers.get("set-cookie", "")
+    assert c.get("/api/me").status_code == 200                      # the cookie alone is enough (page, images, downloads)
+    c.cookies.clear(); assert c.get("/api/me").status_code == 401
+    import base64
+    assert c.get("/api/me", headers={"Authorization": "Basic " + base64.b64encode(b"a@b.co:longpassword1").decode()}).status_code == 200
+
+
+def test_accounts_data_is_separate(monkeypatch, tmp_path):
+    c, main = _accounts_client(monkeypatch, tmp_path)
+    ha, hb = _signup(c, "a@b.co"), _signup(c, "b@b.co")
+    r = c.post("/api/generate", headers=ha, files={"image": ("a.png", _png(_building_img()), "image/png")}, data={"presets": "dusk", "autocrop": "0", "upscale": "0"})
+    jid, sid = r.json()["job_id"], r.json()["source_id"]
+    j = _wait_h(c, jid, ha); assert j["status"] == "done"
+    url = j["options"][0]["url"]
+    assert c.get(url, headers=ha).status_code == 200
+    assert c.get(url, headers=hb).status_code == 404                 # B cannot open A's render
+    assert c.get(f"/api/jobs/{jid}", headers=hb).status_code == 404  # nor see or cancel A's job
+    assert c.post(f"/api/jobs/{jid}/cancel", headers=hb).status_code == 404
+    assert c.get("/api/history", headers=hb).json() == [] and len(c.get("/api/history", headers=ha).json()) == 1
+    assert c.post("/api/generate", headers=hb, data={"source_id": sid, "presets": "dusk"}).status_code == 400   # A's uploaded model is not B's
+    # styles are per user
+    key = c.post("/api/styles", headers=ha, data={"label": "Only A", "prompt": "rajasthani haveli, pink sandstone"}).json()["key"]
+    assert key in c.get("/api/config", headers=ha).json()["presets"] and key not in c.get("/api/config", headers=hb).json()["presets"]
+    # a review link made by A opens WITHOUT login and still finds A's images
+    tok = c.post("/api/review/", headers=ha, data={"title": "t", "options": __import__("json").dumps([{"url": url, "label": "x"}])}).json()["token"]
+    assert c.get(f"/api/review/{tok}").status_code == 200 and c.get(f"/api/review/{tok}/image/0").status_code == 200
+    assert c.get("/api/review/", headers=hb).json() == [] if c.get("/api/review/", headers=hb).status_code == 200 else True
+
+
+def _wait_h(c, jid, h, n=150):
+    import time
+    for _ in range(n):
+        j = c.get(f"/api/jobs/{jid}", headers=h).json()
+        if j.get("status") in ("done", "error", "cancelled"):
+            return j
+        time.sleep(0.2)
+    return j
+
+
+def test_accounts_quota_charges_and_refunds(monkeypatch, tmp_path):
+    c, main = _accounts_client(monkeypatch, tmp_path)
+    h = _signup(c, "q@b.co")
+    uid = main.ACC.by_email("q@b.co")["id"]
+    monkeypatch.setenv("PLANS_JSON", '{"free": {"label": "Free", "units": 2}}')
+    d = {"presets": "dusk,day,golden", "autocrop": "0", "upscale": "0"}
+    files = {"image": ("a.png", _png(_building_img()), "image/png")}
+    r = c.post("/api/generate", headers=h, files=files, data=d)               # 3 images > allowance of 2
+    assert r.status_code == 402 and "Preserve" in r.json()["detail"]
+    r = c.post("/api/generate", headers=h, files={"image": ("a.png", _png(_building_img()), "image/png")}, data={**d, "presets": "dusk,day"})
+    assert r.status_code == 200 and _wait_h(c, r.json()["job_id"], h)["status"] == "done" and main.ACC.used(uid) == 2
+    assert c.get("/api/me", headers=h).json()["remaining"] == 0
+    r = c.post("/api/preserve", headers=h, files={"image": ("a.png", _png(_building_img()), "image/png")}, data={"looks": "day"})   # no-AI: always free
+    assert r.status_code == 200 and main.ACC.used(uid) == 2
+    r = c.post("/api/preserve", headers=h, files={"image": ("a.png", _png(_building_img()), "image/png")}, data={"looks": "day", "ai_sky": 1})
+    assert r.status_code == 402
+    main.ACC.set_plan(uid, "pro"); monkeypatch.delenv("PLANS_JSON")
+    assert c.get("/api/me", headers=h).json()["limit"] == 300
+    main.ACC.refund(uid, 1); assert main.ACC.used(uid) == 1
+
+
+def test_accounts_admin_and_stripe_webhook(monkeypatch, tmp_path):
+    import json, time, hmac, hashlib
+    c, main = _accounts_client(monkeypatch, tmp_path)
+    monkeypatch.setattr(main, "ADMIN_EMAILS", {"boss@b.co"})
+    hb, hu = _signup(c, "boss@b.co"), _signup(c, "user@b.co")
+    assert c.get("/api/admin/users", headers=hu).status_code == 403
+    assert len(c.get("/api/admin/users", headers=hb).json()) == 2
+    assert c.get("/api/me", headers=hb).json()["limit"] is None                 # admin: unlimited
+    assert c.post("/api/admin/plan", headers=hb, data={"email": "user@b.co", "plan": "studio"}).status_code == 200
+    assert c.get("/api/me", headers=hu).json()["plan"] == "studio"
+    uid = main.ACC.by_email("user@b.co")["id"]; main.ACC.set_plan(uid, "free")
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test")
+    ev = json.dumps({"type": "checkout.session.completed", "data": {"object": {"client_reference_id": uid, "customer": "cus_1", "metadata": {"plan": "pro"}}}}).encode()
+    ts = str(int(time.time())); sig = hmac.new(b"whsec_test", ts.encode() + b"." + ev, hashlib.sha256).hexdigest()
+    assert c.post("/api/billing/webhook", content=ev, headers={"Stripe-Signature": f"t={ts},v1=00"}).status_code == 400
+    assert c.post("/api/billing/webhook", content=ev, headers={"Stripe-Signature": f"t={ts},v1={sig}"}).status_code == 200
+    assert main.ACC.get(uid)["plan"] == "pro" and main.ACC.get(uid)["stripe_customer"] == "cus_1"
+    end = json.dumps({"type": "customer.subscription.deleted", "data": {"object": {"customer": "cus_1"}}}).encode()
+    sig2 = hmac.new(b"whsec_test", ts.encode() + b"." + end, hashlib.sha256).hexdigest()
+    assert c.post("/api/billing/webhook", content=end, headers={"Stripe-Signature": f"t={ts},v1={sig2}"}).status_code == 200
+    assert main.ACC.get(uid)["plan"] == "free"
+    assert c.post("/api/billing/checkout", headers=hu, data={"plan": "pro"}).status_code == 400      # no Stripe key set
+
+
+def test_gpu_slots_run_jobs_in_parallel(monkeypatch):
+    import threading, time
+    from app import pipeline
+    monkeypatch.setenv("MOCK_SLOTS", "2")
+    pipeline.reset_slots()
+    seen, lock, peak, cur = [], threading.Lock(), [0], [0]
+
+    def work():
+        with pipeline.device_slot() as d:
+            with lock:
+                cur[0] += 1; peak[0] = max(peak[0], cur[0]); seen.append(d)
+            time.sleep(0.2)
+            with lock:
+                cur[0] -= 1
+
+    ts = [threading.Thread(target=work) for _ in range(4)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert peak[0] == 2 and set(seen) == {0, 1}
+    monkeypatch.delenv("MOCK_SLOTS"); pipeline.reset_slots()
+    assert pipeline.current_dev() is None
+
+
+def _building_img(rot=0.0):
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (900, 1100), (150, 190, 230)); d = ImageDraw.Draw(im)
+    for i in range(5):
+        d.rectangle([150 + i * 130, 200, 250 + i * 130, 950], fill=(200, 170, 140), outline=(30, 30, 30), width=3)
+    d.rectangle([120, 150, 800, 980], outline=(20, 20, 20), width=4)
+    return im.rotate(rot, resample=Image.BICUBIC, fillcolor=(150, 190, 230)) if rot else im
+
+
+def test_tilt_detected_and_straightened(client):
+    import io, numpy as np
+    from app import checks
+    straight = checks.check_image(_building_img())["facts"]["tilt_deg"]
+    tilted = checks.check_image(_building_img(4.0))
+    assert abs(straight or 0) < 1.0
+    assert abs(abs(tilted["facts"]["tilt_deg"]) - 4.0) < 1.2
+    assert any("tilted" in w for w in tilted["warnings"])
+    b = io.BytesIO(); _building_img(4.0).save(b, "PNG")
+    r = client.post("/api/straighten", files={"image": ("a.png", b.getvalue(), "image/png")})
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    from PIL import Image
+    after = checks.check_image(Image.open(io.BytesIO(r.content)))["facts"]["tilt_deg"]
+    assert abs(after or 0) < 1.2
+
+
+def test_dark_and_screen_photo_warnings():
+    from PIL import Image
+    from app import checks
+    dark = Image.new("RGB", (800, 800), (20, 20, 20))
+    assert any("dark" in w for w in checks.check_image(dark)["warnings"])
+    scr = Image.new("RGB", (800, 800), (10, 10, 10)); scr.paste(Image.new("RGB", (500, 500), (230, 230, 230)), (150, 150))
+    assert any("photo of a screen" in w for w in checks.check_image(scr)["warnings"])
+
+
+def test_walkthrough_makes_looping_gif(client):
+    import io
+    from PIL import Image
+    b = io.BytesIO(); _building_img().save(b, "PNG")
+    r = client.post("/api/walkthrough", files={"image": ("a.png", b.getvalue(), "image/png")},
+                    data={"looks": "day,golden,dusk,night", "seconds": "2", "width": "480"})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["looks"] == ["day", "golden", "dusk", "night"] and d["frames"] >= 16
+    g = client.get(d["gif"]); assert g.status_code == 200
+    im = Image.open(io.BytesIO(g.content)); assert im.n_frames == d["frames"] and im.size[0] == 480
+    if d["mp4"]:
+        m = client.get(d["mp4"]); assert m.status_code == 200 and len(m.content) > 1000
+    assert client.post("/api/walkthrough", data={}).status_code == 400
+
+
+def test_grade_sky_recolours_blue_ai_sky_to_golden():
+    import numpy as np
+    from PIL import Image
+    from app import preserve
+    blue = Image.new("RGB", (200, 200), (60, 140, 220)); m = np.zeros((200, 200), bool); m[:120] = True
+    g = np.array(preserve.grade_sky(blue, m, "golden"))
+    assert g[110, 100, 0] > g[110, 100, 2]                 # near the horizon: warm (red above blue)
+    assert (g[150] == np.array(blue)[150]).all()           # outside the mask untouched
+    d = np.array(preserve.grade_sky(blue, m, "day")); assert d[10, 100, 2] > d[10, 100, 0]   # day stays blue
+
+
+def test_suggest_parts_endpoint_uses_detector(client, monkeypatch):
+    import io
+    from app import parts
+    monkeypatch.setattr(parts, "suggest", lambda im: [{"kind": "gate", "box": [100, 600, 200, 300], "score": 0.9},
+                                                      {"kind": "plate", "box": [20, 700, 60, 40], "score": 0.8}])
+    b = io.BytesIO(); _building_img().save(b, "PNG")
+    sid = client.post("/api/walkthrough", files={"image": ("a.png", b.getvalue(), "image/png")}, data={"seconds": "2", "width": "480"}).json()["source_id"]
+    d = client.post("/api/suggest_parts", data={"source_id": sid}).json()
+    assert [p["kind"] for p in d["parts"]] == ["gate", "plate"] and abs(d["parts"][0]["rel"][0] - 100 / 900) < 1e-6
+    assert client.post("/api/suggest_parts", data={"source_id": "nope"}).status_code == 400

@@ -63,3 +63,16 @@ def recolor(tex, target_rgb, strength=0.8):
     shift = (t - a.reshape(-1, 3).mean(0)) * float(strength)
     a += shift
     return Image.fromarray(cv2.cvtColor(np.clip(a, 0, 255).astype(np.uint8), cv2.COLOR_LAB2RGB))
+
+
+def adjust(tex, hue=0.0, sat=1.0, bright=1.0, contrast=1.0):
+    """Colour-adjust a material: hue turn (-180..180 degrees), saturation, brightness and contrast multipliers."""
+    a = np.array(tex.convert("RGB"))
+    if abs(hue) > 0.5 or abs(sat - 1) > 0.01:
+        h = cv2.cvtColor(a, cv2.COLOR_RGB2HSV).astype(np.float32)
+        h[..., 0] = (h[..., 0] + hue / 2.0) % 180; h[..., 1] = np.clip(h[..., 1] * sat, 0, 255)
+        a = cv2.cvtColor(h.astype(np.uint8), cv2.COLOR_HSV2RGB)
+    f = a.astype(np.float32)
+    if abs(contrast - 1) > 0.01: f = (f - f.mean()) * contrast + f.mean()
+    f *= bright
+    return Image.fromarray(np.clip(f, 0, 255).astype(np.uint8))

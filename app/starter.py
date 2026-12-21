@@ -66,6 +66,26 @@ def _car(seed, body=(150, 30, 34)):
     return _finish(rgb, al)
 
 
+def _swing():
+    """Hanging round swing chair: two ropes, a cane ring and a cushion (balcony / terrace accent)."""
+    w, h = 170, 300; rgb = np.zeros((h, w, 3), np.float32); al = np.zeros((h, w), np.float32)
+    cv2.line(rgb, (85, 0), (85, 130), (60, 56, 52), 3); cv2.line(al, (85, 0), (85, 130), 255, 3)
+    cv2.ellipse(rgb, (85, 200), (62, 72), 0, 0, 360, (150, 112, 70), 9); cv2.ellipse(al, (85, 200), (62, 72), 0, 0, 360, 255, 9)
+    cv2.ellipse(rgb, (85, 215), (50, 52), 0, 0, 360, (222, 214, 198), -1); cv2.ellipse(al, (85, 215), (50, 52), 0, 0, 360, 255, -1)
+    cv2.ellipse(rgb, (85, 235), (54, 24), 0, 0, 180, (190, 90, 70), -1); cv2.ellipse(al, (85, 235), (54, 24), 0, 0, 180, 255, -1)
+    return _finish(rgb, al)
+
+
+def _pot_plant(seed=5):
+    """Terracotta pot with a leafy plant (balcony / rooftop)."""
+    rng = np.random.default_rng(seed); w, h = 140, 210; rgb = np.zeros((h, w, 3), np.float32); al = np.zeros((h, w), np.float32)
+    pts = np.array([(38, 140), (102, 140), (94, h - 3), (46, h - 3)], np.int32); cv2.fillPoly(rgb, [pts], (168, 92, 62)); cv2.fillPoly(al, [pts], 255)
+    for i in range(46):
+        x, y, r = rng.uniform(28, 112), rng.uniform(20, 140), rng.uniform(10, 22)
+        sh = 0.75 + 0.45 * (1 - y / 150); cv2.circle(rgb, (int(x), int(y)), int(r), (58 * sh, 128 * sh, 66 * sh), -1); cv2.circle(al, (int(x), int(y)), int(r), 255, -1)
+    return _finish(rgb, al)
+
+
 def starter_set():
     """[(name, category, RGBA image)]"""
     return [
@@ -73,5 +93,6 @@ def starter_set():
         ("Tree autumn", "Plants", _blob_tree(3, (176, 110, 50))), ("Shrub", "Plants", _shrub(4)), ("Planter", "Plants", _planter()),
         ("Person dark", "People", _person(1, (50, 56, 70), (36, 38, 44))), ("Person light", "People", _person(2, (214, 205, 190), (90, 80, 70))),
         ("Person red top", "People", _person(3, (170, 60, 56), (46, 52, 70))),
+        ("Swing chair", "Balcony", _swing()), ("Pot plant", "Balcony", _pot_plant()), ("Pot plant 2", "Balcony", _pot_plant(9)),
         ("Car red", "Cars", _car(1)), ("Car white", "Cars", _car(2, (225, 226, 228))), ("Car grey", "Cars", _car(3, (96, 100, 106))),
     ]

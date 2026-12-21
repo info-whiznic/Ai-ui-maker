@@ -153,3 +153,24 @@ Third pass: `finish.lock_structure` softly re-draws input edges the render lost,
 
 ### Draggable arches and before/after slider
 Edit objects → mode **Match a reference look** → *Detect arches → drag to fix* (or *+ Arch*): arches appear on the picture. With the **Arches** tool drag one to move it, drag its white corner dot to resize, drag on empty space to add one, double-click (or Delete key) to remove. Choose "my arches (drag to adjust)" and run. Every edit result now has a **Before/after** button with a draggable divider that compares against the picture you edited.
+
+### Round 4: styles, materials, live preview
+- **Styles:** 10 architecture styles (minimalist, colonial, Mediterranean, brutalist, tropical, Scandinavian, industrial, art deco, neoclassical, contemporary) next to the mood presets, and *+ Add my own style* (name, description, things to avoid) saved on the server.
+- **Materials:** 12 new procedural textures (corten, zinc, louvres, terrazzo, slate, laterite, fluted oak, timber planks, fibre-cement panels, zellige, hexagon tile).
+- **Match a reference:** live preview, recipes (save/load settings), drag a box on the reference to choose its sky, reflective ground strip, and a plain-language note whenever a step did nothing. Balcony starter objects: swing chair and pot plants. A first-visit guide (`? Guide` button).
+
+### Texture colour options
+In the Texture mode: pick a material (31 now) or upload a photo, then change its colour with quick colour swatches, a colour picker + strength (tint), hue turn, saturation, brightness and contrast. A small preview shows the change before you apply it.
+
+### Round 5
+- **Gate and name-plate boxes** (blue and green) are placed and dragged like arches; the gate is pasted from a box you drag on the reference thumbnail ("pick the gate"), the plate gets real text.
+- **Glass style:** dark, *reflection only* (keeps real windows visible) or outline glow only.
+- **Click-to-place:** photo mode → pick a saved object → *Click spots on the picture* → *Place at spots* (instant, no AI; stands-on or hangs-from the spot). Starter set now includes a swing chair and pot plants.
+- **Undo edit** button and Ctrl+Z; **Compare** button on any two results (side by side + slider).
+- **Style icons** on every style chip (hover for the prompt) and **Fill from a picture**: measures colours, sky, greenery, light, symmetry and line direction of a building photo and writes a style description you can edit.
+- **Phones:** single-column layout, larger touch targets.
+
+
+## Deploying with Vercel + a GPU host
+The page can be hosted on Vercel while renders run on a GPU server. Step-by-step and settings: [DEPLOY.md](DEPLOY.md).
+Licences of the models: [LICENSES.md](LICENSES.md).

@@ -1,0 +1,18 @@
+name: security
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      # Fails the build when a key, token or private key is committed (patterns for the services this app uses).
+      - name: Look for committed secrets
+        run: |
+          if git grep -InE '(sk_live_[A-Za-z0-9]{10,}|sk_test_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9]{10,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{12,}|hf_[A-Za-z0-9]{30,}|\bak-[A-Za-z0-9]{18,}|\bas-[A-Za-z0-9]{18,}|BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY)' -- . ':!tests'; then
+            echo "Possible secret committed (see lines above)"; exit 1
+          fi

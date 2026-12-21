@@ -1,28 +1,40 @@
 import io, json, os, random, threading, time, uuid
 from pathlib import Path
-from fastapi import FastAPI, File, Form, UploadFile, HTTPException
+from fastapi import FastAPI, File, Form, Request, UploadFile, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
+import cv2
 
-from . import edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
-from .presets import BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
+from . import accounts, terms, protect as protectmod, preserve as preservemod, edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
+from . import presets as presetmod
+from .presets import CLEAN_NEG, BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "outputs"
-OUT.mkdir(exist_ok=True)
+OUT_ROOT = Path(os.getenv("OUTPUT_DIR") or ROOT / "outputs")  # point at a persistent volume when running in a container
+OUT_ROOT.mkdir(parents=True, exist_ok=True)
+from .userdir import CURRENT_USER, UserPath, all_user_dirs, user_base
+OUT = UserPath(OUT_ROOT)      # the signed-in user's own folder (the shared folder when nobody is signed in)
 
 app = FastAPI(title="AI Facade Render Maker")
 JOBS = {}                     # job_id -> state (in memory)
-GPU_LOCK = threading.Lock()   # one render at a time; extra jobs wait as "queued"
-HISTORY = OUT / "history.json"
+# one job per GPU at a time (pipeline.device_slot); extra jobs wait as "queued"
+HISTORY = UserPath(OUT_ROOT, "history.json", leaf=True)
 _hist_lock = threading.Lock()
-JOBDIR = OUT / "jobs"; JOBDIR.mkdir(exist_ok=True)
-LIBDIR = OUT / "library"; LIBDIR.mkdir(exist_ok=True)
+JOBDIR = UserPath(OUT_ROOT, "jobs")
+LIBDIR = UserPath(OUT_ROOT, "library")
+presetmod.configure(lambda uid: user_base(OUT_ROOT, uid) / "custom_styles.json")
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")                 # set to require a password (HTTP Basic, any username)
 MAX_UPLOAD_MB = float(os.getenv("MAX_UPLOAD_MB", "25"))
 RETENTION_DAYS = float(os.getenv("RETENTION_DAYS", "0"))     # 0 = keep everything
+
+
+def _spawn(fn, args):
+    """Run a background job in a thread that keeps the signed-in user's folder."""
+    import contextvars
+    ctx = contextvars.copy_context()
+    threading.Thread(target=ctx.run, args=(fn, *args), daemon=True).start()
 
 
 def _persist(job):
@@ -34,52 +46,318 @@ def _persist(job):
 
 
 def _restore_jobs():
-    files = sorted(JOBDIR.glob("*.json"), key=lambda f: f.stat().st_mtime)[-100:]
-    for f in files:
-        try:
-            j = json.loads(f.read_text())
-        except Exception:
+    for d in all_user_dirs(OUT_ROOT):
+        jd = d / "jobs"
+        if not jd.is_dir():
             continue
-        if j.get("status") in ("queued", "running"):        # the server died mid-job
-            j["status"], j["stage"], j["error"] = "error", "Interrupted", "Interrupted by a server restart. Run it again."
-            j["finished"] = time.time()
-        j["cancel"] = False
-        JOBS[j["id"]] = j
+        for f in sorted(jd.glob("*.json"), key=lambda f: f.stat().st_mtime)[-100:]:
+            try:
+                j = json.loads(f.read_text())
+            except Exception:
+                continue
+            if j.get("status") in ("queued", "running"):        # the server died mid-job
+                j["status"], j["stage"], j["error"] = "error", "Interrupted", "Interrupted by a server restart. Run it again."
+                j["finished"] = time.time()
+            j["cancel"] = False
+            JOBS[j["id"]] = j
 
 
 def _cleanup_old():
     if RETENTION_DAYS <= 0:
         return
     cutoff = time.time() - RETENTION_DAYS * 86400
-    for f in OUT.iterdir():
-        if f.is_file() and f.name != "history.json" and f.suffix in (".png", ".jpg") and f.stat().st_mtime < cutoff:
-            f.unlink(missing_ok=True)
+    for d in all_user_dirs(OUT_ROOT):
+        for f in d.iterdir():
+            if f.is_file() and f.name != "history.json" and f.suffix in (".png", ".jpg") and f.stat().st_mtime < cutoff:
+                f.unlink(missing_ok=True)
+
+
+import hashlib, hmac
+TOKEN_SECRET = os.getenv("TOKEN_SECRET") or hashlib.sha256(("facade-token|" + APP_PASSWORD).encode()).hexdigest()
+TOKEN_DAYS = float(os.getenv("TOKEN_DAYS", "30"))
+CORS_ORIGINS = [o.strip().rstrip("/") for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip() and o.strip() != "*"]
+_login_hits = {}
+
+
+def make_token(days=None):
+    exp = int(time.time() + 86400 * (days or TOKEN_DAYS))
+    return f"{exp}.{hmac.new(TOKEN_SECRET.encode(), str(exp).encode(), hashlib.sha256).hexdigest()[:32]}"
+
+
+def check_token(t):
+    try:
+        exp, sig = t.split(".", 1)
+        good = hmac.new(TOKEN_SECRET.encode(), exp.encode(), hashlib.sha256).hexdigest()[:32]
+        return hmac.compare_digest(sig, good) and int(exp) > time.time()
+    except Exception:
+        return False
+
+
+def _authed(request):
+    """True when no password is set, or the request carries the password (Basic) or a valid login token (Bearer)."""
+    if not APP_PASSWORD:
+        return True
+    import base64
+    h = request.headers.get("authorization", "")
+    if h.lower().startswith("bearer "):
+        return check_token(h[7:].strip())
+    if h.lower().startswith("basic "):
+        try:
+            return hmac.compare_digest(base64.b64decode(h[6:]).decode().split(":", 1)[-1], APP_PASSWORD)
+        except Exception:
+            return False
+    return False
+
+
+ACCOUNTS_ON = os.getenv("ACCOUNTS", "0") == "1"
+ALLOW_SIGNUP = os.getenv("ALLOW_SIGNUP", "1") == "1"
+ADMIN_EMAILS = {e.strip().lower() for e in os.getenv("ADMIN_EMAILS", "").split(",") if e.strip()}
+ACC = accounts.Accounts(OUT_ROOT / "accounts.db") if ACCOUNTS_ON else None      # tests may set this
+_basic_cache = {}
+
+
+def _identify(request):
+    """(authenticated, user id). With accounts the id picks the user's own folder; otherwise it is '' (shared folder)."""
+    if ACC is not None:
+        h = request.headers.get("authorization", "")
+        uid = None
+        if h.lower().startswith("bearer "):
+            uid = accounts.read_user_token(TOKEN_SECRET, h[7:].strip())
+        elif h.lower().startswith("basic "):
+            try:
+                import base64
+                em, pw = base64.b64decode(h[6:]).decode().split(":", 1)
+                key = hashlib.sha256(f"{em}|{pw}".encode()).hexdigest()
+                hit = _basic_cache.get(key)
+                if hit and hit[1] > time.time():
+                    uid = hit[0]
+                else:
+                    uid = ACC.authenticate(em, pw)
+                    if uid: _basic_cache[key] = (uid, time.time() + 60)
+            except Exception:
+                uid = None
+        if uid is None and request.cookies.get("facade_session"):
+            uid = accounts.read_user_token(TOKEN_SECRET, request.cookies["facade_session"])
+        if uid and ACC.get(uid) and not ACC.get(uid)["disabled"]:
+            return True, uid
+        return False, ""
+    return _authed(request), ""
+
+
+PUBLIC_PATHS = ("/api/login", "/api/signup", "/api/auth_required", "/api/health", "/config.js", "/sw.js", "/terms", "/api/billing/webhook")
 
 
 @app.middleware("http")
 async def guard(request, call_next):
     from fastapi.responses import JSONResponse, Response
-    public = request.url.path.startswith("/review/") or (request.url.path.startswith("/api/review/") and request.url.path != "/api/review/")
-    if APP_PASSWORD and not public:
-        import base64, secrets
-        ok = False
-        h = request.headers.get("authorization", "")
-        if h.lower().startswith("basic "):
-            try:
-                pw = base64.b64decode(h[6:]).decode().split(":", 1)[-1]
-                ok = secrets.compare_digest(pw, APP_PASSWORD)
-            except Exception:
-                ok = False
-        if not ok:
-            return Response("Password required", 401, headers={"WWW-Authenticate": 'Basic realm="AI Facade Render Maker"'})
+    path = request.url.path
+    public = (path.startswith("/review/") or (path.startswith("/api/review/") and path != "/api/review/")
+              or path in PUBLIC_PATHS or request.method == "OPTIONS" or (ACC is not None and path == "/"))
+    ok, uid = _identify(request)
+    CURRENT_USER.set(uid)
+    if not public and not ok:
+        hdr = {} if (ACC is not None or request.headers.get("origin") or request.headers.get("authorization", "").lower().startswith("bearer ")) \
+            else {"WWW-Authenticate": 'Basic realm="AI Facade Render Maker"'}     # no browser popup for cross-site / token / account clients
+        return Response("Sign in required", 401, headers=hdr)
     cl = request.headers.get("content-length")
     if cl and cl.isdigit() and int(cl) > MAX_UPLOAD_MB * 1024 * 1024:
         return JSONResponse({"detail": f"Upload too large (max {MAX_UPLOAD_MB:g} MB)"}, status_code=413)
     return await call_next(request)
 
 
+if CORS_ORIGINS:        # added after `guard`, so it wraps it: preflights and 401/413 answers also carry the CORS headers
+    from fastapi.middleware.cors import CORSMiddleware
+    app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"],
+                       expose_headers=["Content-Disposition"], max_age=600)
+
+
+@app.get("/api/health")
+def api_health():
+    return {"ok": True, "mock": pipeline.MOCK, "gpus": len(pipeline.device_ids()), "queued": sum(1 for j in JOBS.values() if j.get("status") == "queued"),
+            "running": sum(1 for j in JOBS.values() if j.get("status") == "running")}
+
+
+@app.get("/api/auth_required")
+def api_auth_required(request: Request):
+    ok, _ = _identify(request)
+    return {"required": bool(APP_PASSWORD) or ACC is not None, "authed": ok, "accounts": ACC is not None, "signup": ACC is not None and ALLOW_SIGNUP}
+
+
+def _rate_limit(request):
+    ip = request.client.host if request.client else "?"
+    now = time.time(); hits = [t for t in _login_hits.get(ip, []) if now - t < 60]
+    if len(hits) >= 10:
+        raise HTTPException(429, "Too many attempts. Wait a minute.")
+    _login_hits[ip] = hits + [now]
+
+
+def _session_response(request, uid, extra=None):
+    from fastapi.responses import JSONResponse
+    tok = accounts.make_user_token(TOKEN_SECRET, uid, TOKEN_DAYS)
+    r = JSONResponse({"token": tok, "days": TOKEN_DAYS, **(extra or {})})
+    r.set_cookie("facade_session", tok, max_age=int(TOKEN_DAYS * 86400), httponly=True, samesite="lax", secure=request.url.scheme == "https")
+    return r
+
+
+@app.post("/api/login")
+async def api_login(request: Request, password: str = Form(""), email: str = Form("")):
+    """Password (single-password mode) or email + password (accounts) -> signed token (also set as a cookie)."""
+    _rate_limit(request)
+    if ACC is not None:
+        uid = ACC.authenticate(email, password)
+        if not uid:
+            raise HTTPException(401, "Wrong email or password")
+        return _session_response(request, uid)
+    if APP_PASSWORD and not hmac.compare_digest(password, APP_PASSWORD):
+        raise HTTPException(401, "Wrong password")
+    return {"token": make_token(), "days": TOKEN_DAYS}
+
+
+@app.post("/api/signup")
+async def api_signup(request: Request, email: str = Form(...), password: str = Form(...), accept_terms: int = Form(0)):
+    if ACC is None or not ALLOW_SIGNUP:
+        raise HTTPException(403, "Sign-up is closed. Ask the owner for an account.")
+    _rate_limit(request)
+    try:
+        uid = ACC.create(email, password, bool(accept_terms), admin=email.strip().lower() in ADMIN_EMAILS)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return _session_response(request, uid)
+
+
+@app.post("/api/logout")
+def api_logout():
+    from fastapi.responses import JSONResponse
+    r = JSONResponse({"ok": True}); r.delete_cookie("facade_session"); return r
+
+
+@app.get("/terms")
+def terms_page():
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse(terms.terms_html(os.getenv("OPERATOR_NAME", "the service operator")))
+
+
+def _me():
+    if ACC is None or not CURRENT_USER.get():
+        return None
+    u = ACC.get(CURRENT_USER.get())
+    if not u:
+        return None
+    lim = ACC.limit(u); used = ACC.used(u["id"])
+    return {"email": u["email"], "plan": u["plan"], "plan_label": accounts.plans().get(u["plan"], {}).get("label", u["plan"]), "admin": bool(u["is_admin"]),
+            "used": round(used, 1), "limit": lim, "remaining": None if lim is None else round(max(0.0, lim - used), 1), "month": ACC.month(),
+            "plans": {k: v for k, v in accounts.plans().items()}, "billing": bool(os.getenv("STRIPE_SECRET_KEY"))}
+
+
+@app.get("/api/me")
+def api_me():
+    m = _me()
+    return m if m is not None else {"accounts": False}
+
+
+def _charge(units, what="render"):
+    """Count AI images against the user's monthly plan. 402 when the allowance is used up (no-AI tools are never counted)."""
+    if ACC is None or not CURRENT_USER.get() or units <= 0:
+        return 0.0
+    ok, used, lim = ACC.can_use(CURRENT_USER.get(), units)
+    if not ok:
+        raise HTTPException(402, f"Your {ACC.get(CURRENT_USER.get())['plan']} plan allows {lim:g} AI images a month and you have used {used:g}. "
+                                 f"This {what} needs {units:g}. Upgrade your plan, or use Preserve mode (free, no AI).")
+    ACC.charge(CURRENT_USER.get(), units)
+    return float(units)
+
+
+def _refund(units):
+    if ACC is not None and CURRENT_USER.get() and units > 0:
+        ACC.refund(CURRENT_USER.get(), units)
+
+
+def _admin_only():
+    m = _me()
+    if not m or not m["admin"]:
+        raise HTTPException(403, "Admins only")
+
+
+@app.get("/api/admin/users")
+def api_admin_users():
+    _admin_only()
+    return [{**u, "used": round(ACC.used(u["id"]), 1)} for u in ACC.users()]
+
+
+@app.post("/api/admin/plan")
+def api_admin_plan(email: str = Form(...), plan: str = Form(...)):
+    _admin_only()
+    u = ACC.by_email(email)
+    if not u or plan not in accounts.plans():
+        raise HTTPException(400, "Unknown user or plan")
+    ACC.set_plan(u["id"], plan)
+    return {"ok": True}
+
+
+@app.post("/api/billing/checkout")
+def api_checkout(plan: str = Form(...)):
+    """Start a Stripe Checkout subscription. Needs STRIPE_SECRET_KEY and STRIPE_PRICE_<PLAN> (not exercised against live Stripe)."""
+    import urllib.request, urllib.parse, urllib.error
+    key = os.getenv("STRIPE_SECRET_KEY", ""); price = os.getenv("STRIPE_PRICE_" + plan.upper(), "")
+    u = ACC.get(CURRENT_USER.get()) if ACC is not None and CURRENT_USER.get() else None
+    if not u or not key or not price or plan not in accounts.plans() or plan == "free":
+        raise HTTPException(400, "Billing is not set up for this plan.")
+    base = os.getenv("PUBLIC_APP_URL", "").rstrip("/")
+    data = urllib.parse.urlencode({"mode": "subscription", "line_items[0][price]": price, "line_items[0][quantity]": 1,
+                                   "success_url": base + "/?billing=success", "cancel_url": base + "/?billing=cancel",
+                                   "client_reference_id": u["id"], "customer_email": u["email"], "metadata[plan]": plan}).encode()
+    req = urllib.request.Request("https://api.stripe.com/v1/checkout/sessions", data=data, method="POST",
+                                 headers={"Authorization": "Bearer " + key, "Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        return {"url": json.load(urllib.request.urlopen(req, timeout=20))["url"]}
+    except urllib.error.HTTPError as e:
+        raise HTTPException(502, "Stripe refused the request: " + e.read().decode()[:200])
+    except Exception as e:
+        raise HTTPException(502, f"Could not reach Stripe: {e}")
+
+
+@app.post("/api/billing/webhook")
+async def api_stripe_webhook(request: Request):
+    secret = os.getenv("STRIPE_WEBHOOK_SECRET", "")
+    body = await request.body()
+    if ACC is None or not secret or not accounts.stripe_verify(body, request.headers.get("stripe-signature", ""), secret):
+        raise HTTPException(400, "Bad signature")
+    ev = json.loads(body); obj = (ev.get("data") or {}).get("object") or {}
+    if ev.get("type") == "checkout.session.completed" and obj.get("client_reference_id"):
+        plan = (obj.get("metadata") or {}).get("plan", "")
+        if plan in accounts.plans() and ACC.get(obj["client_reference_id"]):
+            ACC.set_plan(obj["client_reference_id"], plan, obj.get("customer"))
+    elif ev.get("type") in ("customer.subscription.deleted",) and obj.get("customer"):
+        with ACC._db() as c:
+            r = c.execute("SELECT id FROM users WHERE stripe_customer=?", (obj["customer"],)).fetchone()
+        if r: ACC.set_plan(r["id"], "free")
+    return {"received": True}
+
+
 _restore_jobs(); _cleanup_old()
-app.mount("/outputs", StaticFiles(directory=OUT), name="outputs")
+
+
+@app.get("/outputs/{name:path}")
+def outputs_file(name: str):
+    """Files of the signed-in user's own folder (renders, library, materials). No path tricks."""
+    base = Path(str(OUT)).resolve()
+    f = (base / name).resolve()
+    if base not in f.parents or not f.is_file():
+        raise HTTPException(404, "Not found")
+    return FileResponse(f, headers={"Cache-Control": "private, max-age=3600"})
+
+
+
+@app.get("/config.js")
+def config_js():
+    """Same-origin default: the page talks to the server it came from. On a static host this file sets `apiBase`."""
+    from fastapi.responses import Response
+    return Response("window.APP_CONFIG = window.APP_CONFIG || { apiBase: \"\" };\n", media_type="application/javascript")
+
+
+@app.get("/sw.js")
+def sw_js():
+    return FileResponse(ROOT / "static" / "sw.js", media_type="application/javascript", headers={"Service-Worker-Allowed": "/"})
 
 
 @app.get("/")
@@ -87,14 +365,27 @@ def index():
     return FileResponse(ROOT / "static" / "index.html")
 
 
+def _sec_per_step():
+    """Measured seconds per denoising step from the last real renders (None before the first one)."""
+    try:
+        for h in (json.loads(HISTORY.read_text()) if HISTORY.exists() else []):
+            if h.get("sec_per_step"):
+                return h["sec_per_step"]
+    except Exception:
+        pass
+    return None
+
+
 @app.get("/api/config")
 def config():
     return {"mock": pipeline.MOCK, "default_engine": os.getenv("DEFAULT_ENGINE", "sdxl"), "base": BASE, "negative": NEGATIVE,
+            "sec_per_step": _sec_per_step(),
             "engines": {k: {"label": v["label"], "steps": v["steps"], "guidance": v["guidance"]} for k, v in pipeline.ENGINES.items()},
             "objects": {k: {"label": v["label"], "styles": list(v["styles"])} for k, v in OBJECTS.items()},
             "combos": {k: {"label": v["label"], "swatch": v["swatch"]} for k, v in COMBOS.items()},
             "textures": list(TEXTURES), "extras": EXTRAS,
-            "presets": {k: v["label"] for k, v in PRESETS.items()}}
+            "presets": {k: v["label"] for k, v in PRESETS.items()}, "style_prompts": {k: v["prompt"] for k, v in PRESETS.items()}, "style_clients": {k: v.get("client", "") for k, v in PRESETS.items() if k.startswith("my_")}, "style_groups": {"mood": [k for k in PRESETS if not k.startswith(("st_", "my_"))],
+                "architecture": [k for k in PRESETS if k.startswith("st_")], "mine": [k for k in PRESETS if k.startswith("my_")]}}
 
 
 @app.post("/api/generate")
@@ -126,6 +417,9 @@ async def generate(
     pairs: str = Form(""),              # explicit "preset:combo,preset:combo" list instead of every preset x combo
     auto_review: int = Form(0),         # 1 = when done, publish the best options as a client review link
     review_title: str = Form("Facade concepts"),
+    keep_colors: float = Form(0),       # 0-1: pull the render's colours back toward the input model's own colours
+    glass_lock: int = Form(1),          # 1 = openings that are arches/glass in the model are redrawn as glass if the AI made them wood
+    clean: int = Form(1),               # 1 = extra negatives: no wooden-door glass, pools, cars, people, stray text
 ):
     if image is not None and image.filename:
         sid = uuid.uuid4().hex[:10]
@@ -177,21 +471,23 @@ async def generate(
     else:
         plan = [(k, c) for k in keys for c in combo_keys]
 
+    charged = _charge(len(plan) * per_preset * tune, "render")
     settings = {"prompt": prompt, "negative": negative, "presets": ",".join(keys), "combos": ",".join(c for c in combo_keys if c), "per_preset": per_preset,
                 "modes": ",".join(mode_list), "engine": engine, "steps": steps, "guidance": guidance,
                 "control_scale": control_scale, "seed": seed, "custom": custom, "ref_scale": ref_scale,
-                "used_reference": ref_img is not None, "regions": len(regions), "tune": tune}
+                "used_reference": ref_img is not None, "regions": len(regions), "tune": tune,
+                "keep_colors": keep_colors, "clean": clean, "glass_lock": glass_lock}
     eff_steps = steps or pipeline.ENGINES[engine]["steps"]
     settings["upscale"] = upscale
     job = {"id": uuid.uuid4().hex[:10], "source_id": sid, "status": "queued", "done": 0.0,
            "total": float(len(plan) * per_preset * tune * eff_steps), "options": [], "control_maps": {},
-           "error": None, "cancel": False, "created": time.time(), "started": None,
+           "error": None, "cancel": False, "created": time.time(), "started": None, "owner": CURRENT_USER.get(), "charged": charged,
            "finished": None, "settings": settings, "stage": "Waiting for GPU",
-           "input_url": f"/outputs/{sid}_crop.png"}
+           "input_url": f"/outputs/{sid}_crop.png", "opts": {"keep_colors": max(0.0, min(keep_colors, 1.0)), "clean": bool(clean), "glass_lock": bool(glass_lock)}}
     JOBS[job["id"]] = job; _persist(job)
-    threading.Thread(target=_run_job, daemon=True, args=(
+    _spawn(_run_job, (
         job, src, keys, prompt, custom_dict, combo_keys, negative, mode_list, per_preset, seed, steps, guidance,
-        control_scale, engine, ref_img, regions, ref_scale, upscale, tune, plan, review_title if auto_review else "")).start()
+        control_scale, engine, ref_img, regions, ref_scale, upscale, tune, plan, review_title if auto_review else ""))
     return {"job_id": job["id"], "source_id": sid}
 
 
@@ -219,7 +515,7 @@ def emit(job, c, key, ck, combo, full, sid, upscale, custom_dict, tried):
     im.save(OUT / name)
     opt = {"preset": key, "label": PRESETS[key]["label"] + (" · " + combo["label"] if combo else ""), "combo": ck,
            "swatch": combo["swatch"] if combo else [], "materials": merge_custom(combo, custom_dict) if combo else custom_dict,
-           "seed": c["seed"], "url": f"/outputs/{name}", "prompt": full, "structure": c["struct"],
+           "seed": c["seed"], "url": f"/outputs/{name}", "prompt": full, "structure": c["struct"], "layout": c.get("layout"),
            "color": c["col"], "color_detail": c["col_detail"]}
     if c.get("dropped"):
         opt["prompt_dropped"] = c["dropped"]                  # phrases that did not fit the model's 77-token limit
@@ -239,7 +535,7 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
         job["done"] = min(job["done"] + n, job["total"])
 
     try:
-        with GPU_LOCK:
+        with pipeline.device_slot():
             if job["cancel"]:
                 raise InterruptedError("cancelled")
             job["status"], job["started"] = "running", time.time(); _persist(job)
@@ -250,23 +546,34 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
                 combo = COMBOS.get(ck)
                 job["stage"] = f"Rendering {PRESETS[key]['label']}" + (f" · {combo['label']}" if combo else "")
                 custom_txt = build_custom(merge_custom(combo, custom_dict) if combo else custom_dict)
-                full = f"{prompt.strip()}, {custom_txt}, {PRESETS[key]['prompt']}, {BASE}".replace(", , ", ", ").strip(", ")
+                full = f"{prompt.strip()}, {custom_txt}, {PRESETS[key]['prompt']}, {PRESETS[key].get('base', BASE)}".replace(", , ", ", ").strip(", ")
                 cands = []
                 for ci, sd0 in enumerate(seeds):
                     cs, rs = tune_params(ci, tune, control_scale, ref_scale)
                     if tune > 1:
                         job["stage"] = f"Auto-tune {ci + 1}/{n_cand} · {PRESETS[key]['label']}" + (f" · {combo['label']}" if combo else "")
+                    neg_all = negative + (", " + PRESETS[key]["negative"] if PRESETS[key].get("negative") else "") + (", " + CLEAN_NEG if job.get("opts", {}).get("clean") else "")
                     maps, imgs, used = pipeline.generate(
-                        src, full, negative, mode_list, 1, [sd0],
+                        src, full, neg_all, mode_list, 1, [sd0],
                         steps=steps, guidance=guidance, control_scale=cs, engine=engine,
                         reference=ref_img, regions=[dict(r) for r in regions],
                         ref_scale=max(0.0, min(rs, 1.0)), progress=progress)
                     for m, im in maps.items():
                         name = f"{sid}_{m}.png"; im.save(OUT / name); job["control_maps"][m] = f"/outputs/{name}"
                     im, sd = imgs[0], used[0]
+                    kc = job.get("opts", {}).get("keep_colors", 0)
+                    if kc > 0:
+                        im = finishmod.colour_lock(im, src, kc, sky_strength=kc * 0.6)
+                    glass_n = 0
+                    if job.get("opts", {}).get("glass_lock") and not pipeline.MOCK:
+                        im, glass_n = finishmod.glass_lock(im, src)
+                    pm = protectmod.load(OUT, sid)
+                    if pm:
+                        im, _ = protectmod.apply(im, src, pm)
                     col, col_detail = scoring.color_score(im, ref_img, regions)
                     struct = scoring.structure_score(src, im)      # scored before upscaling (same grid as the control map)
-                    cands.append({"im": im, "seed": sd, "col": col, "col_detail": col_detail, "struct": struct, "cs": cs, "rs": rs,
+                    lay = scoring.layout_score(src, im)
+                    cands.append({"im": im, "seed": sd, "col": col, "col_detail": col_detail, "struct": struct, "layout": lay, "cs": cs, "rs": rs,
                                   "score": overall(struct, col), "dropped": list(pipeline.LAST_PROMPT.get("dropped", [])) if not pipeline.MOCK else []})
                     if tune == 1:                                 # options appear in the UI as soon as each finishes
                         emit(job, cands.pop(), key, ck, combo, full, sid, upscale, custom_dict, 1)
@@ -283,11 +590,15 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
     except Exception as e:  # surface model-download / CUDA errors in the UI
         job["status"], job["error"], job["stage"] = "error", f"{type(e).__name__}: {e}", "Failed"
     job["finished"] = time.time(); _persist(job)
+    if job["status"] in ("error", "cancelled") and not job["options"]:
+        _refund(job.get("charged", 0))                      # nothing was delivered: give the allowance back
     if job["options"]:
         with _hist_lock:
             hist = json.loads(HISTORY.read_text()) if HISTORY.exists() else []
             hist.insert(0, {"id": job["id"], "source_id": sid, "input_url": job.get("input_url", ""), "time": job["finished"],
                             "status": job["status"], "seconds": round(job["finished"] - job["started"], 1),
+                            "sec_per_step": (round((job["finished"] - job["started"]) / job["total"], 2)
+                                             if job["status"] == "done" and job["total"] and not pipeline.MOCK else None),
                             "settings": job["settings"], "options": job["options"]})
             HISTORY.write_text(json.dumps(hist[:50]))
 
@@ -301,6 +612,14 @@ def _public(job):
     return d
 
 
+def _own_job(job_id):
+    """The job, if it belongs to the signed-in user (404 otherwise: other users' jobs are invisible)."""
+    j = JOBS.get(job_id)
+    if j is None or j.get("owner", "") != CURRENT_USER.get():
+        raise HTTPException(404, "Unknown job")
+    return j
+
+
 @app.get("/api/jobs/{job_id}")
 def job_status(job_id: str):
     if job_id not in JOBS:
@@ -310,14 +629,12 @@ def job_status(job_id: str):
         return {"id": h["id"], "source_id": h.get("source_id", ""), "status": h["status"], "done": 1, "total": 1,
                 "options": h["options"], "control_maps": {}, "error": None, "settings": h["settings"],
                 "stage": "Finished", "queue_position": 0, "elapsed": h.get("seconds", 0), "from_history": True}
-    return _public(JOBS[job_id])
+    return _public(_own_job(job_id))
 
 
 @app.post("/api/jobs/{job_id}/cancel")
 def job_cancel(job_id: str):
-    if job_id not in JOBS:
-        raise HTTPException(404, "Unknown job")
-    JOBS[job_id]["cancel"] = True
+    _own_job(job_id)["cancel"] = True
     return {"ok": True}
 
 
@@ -330,11 +647,11 @@ def history():
     return _read_history()
 
 
-def _start_simple_job(settings, total, stage, work):
+def _start_simple_job(settings, total, stage, work, charged=0.0):
     """Shared runner for object edits. work(progress) -> list of (PIL image, seed, label, prompt)."""
     job = {"id": uuid.uuid4().hex[:10], "source_id": settings.get("source", ""), "status": "queued", "done": 0.0,
            "total": float(max(total, 1)), "options": [], "control_maps": {}, "error": None, "cancel": False,
-           "created": time.time(), "started": None, "finished": None, "settings": settings, "stage": "Waiting for GPU"}
+           "created": time.time(), "started": None, "owner": CURRENT_USER.get(), "charged": charged, "finished": None, "settings": settings, "stage": "Waiting for GPU"}
     JOBS[job["id"]] = job; _persist(job)
 
     def progress(n):
@@ -344,7 +661,7 @@ def _start_simple_job(settings, total, stage, work):
 
     def run():
         try:
-            with GPU_LOCK:
+            with pipeline.device_slot():
                 if job["cancel"]:
                     raise InterruptedError("cancelled")
                 job["status"], job["started"], job["stage"] = "running", time.time(), stage; _persist(job)
@@ -353,13 +670,16 @@ def _start_simple_job(settings, total, stage, work):
                     job["options"].append({"preset": "inpaint", "kind": "inpaint", "label": label, "seed": sd,
                                            "url": f"/outputs/{fn}", "prompt": prompt, "structure": None,
                                            "color": None, "color_detail": [], "swatch": [], "materials": {},
-                                           "before": f"/outputs/{settings['source']}" if settings.get("source") else None})
+                                           "before": f"/outputs/{settings['source']}" if settings.get("source") else None,
+                                           "notes": list(job.get("notes", []))})
             job["status"], job["done"], job["stage"] = "done", job["total"], "Finished"
         except InterruptedError:
             job["status"], job["stage"] = "cancelled", "Cancelled"
         except Exception as e:
             job["status"], job["error"], job["stage"] = "error", f"{type(e).__name__}: {e}", "Failed"
         job["finished"] = time.time(); _persist(job)
+        if job["status"] in ("error", "cancelled") and not job["options"]:
+            _refund(job.get("charged", 0))
         if job["options"]:
             with _hist_lock:
                 hist = _read_history()
@@ -367,7 +687,7 @@ def _start_simple_job(settings, total, stage, work):
                                 "seconds": round(job["finished"] - (job["started"] or job["finished"]), 1),
                                 "settings": job["settings"], "options": job["options"]})
                 HISTORY.write_text(json.dumps(hist[:50]))
-    threading.Thread(target=run, daemon=True).start()
+    _spawn(run, ())
     return {"job_id": job["id"]}
 
 
@@ -415,6 +735,7 @@ async def inpaint_object(
         raise HTTPException(400, "Unknown object")
     mk = await _read_mask(mask)
     variations = max(1, min(variations, 4))
+    charged = _charge(variations, "object edit")
     seeds = [seed + i if seed >= 0 else random.randint(0, 2**31 - 1) for i in range(variations)]
     prompt = object_prompt(obj, style, color, extra)
     eff = steps or pipeline.ENGINES[engine]["steps"]
@@ -426,7 +747,7 @@ async def inpaint_object(
             yield (pipeline.upscale(im) if upscale else im), sd, label, prompt
     return _start_simple_job({"kind": "inpaint", "object": obj, "style": style, "color": color, "extra": extra,
                               "engine": engine, "source": name}, variations * eff * max(0.1, min(strength, 1.0)),
-                             f"Adding {label}", work)
+                             f"Adding {label}", work, charged)
 
 
 @app.post("/api/place_object")
@@ -532,7 +853,7 @@ def build_spec(h, o, target="generic"):
 def export_spec(job_id: str, index: int, target: str = "generic"):
     h = next((x for x in _read_history() if x["id"] == job_id), None)
     if not h and job_id in JOBS:
-        j = JOBS[job_id]; h = {"settings": j["settings"], "options": j["options"]}
+        j = _own_job(job_id); h = {"settings": j["settings"], "options": j["options"]}
     if not h or not (0 <= index < len(h["options"])):
         raise HTTPException(404, "Unknown render")
     from fastapi.responses import PlainTextResponse
@@ -587,6 +908,7 @@ async def apply_texture(
     mode: str = Form("fit"), scale: float = Form(1.0), blend: float = Form(1.0), keep_shading: float = Form(0.8),
     upscale: int = Form(0), perspective: int = Form(0), quad: str = Form(""),
     tint: str = Form(""), tint_strength: float = Form(0.8),
+    hue: float = Form(0.0), sat: float = Form(1.0), bright: float = Form(1.0), contrast: float = Form(1.0),
     feather: float = Form(1.5), edge_shadow: float = Form(0.0),
 ):
     name, img = _load_source(source)
@@ -611,6 +933,8 @@ async def apply_texture(
             tc = tint.lstrip("#"); tex = matchmat.recolor(tex, tuple(int(tc[i:i + 2], 16) for i in (0, 2, 4)), max(0.0, min(tint_strength, 1.0)))
         except Exception:
             raise HTTPException(400, "Bad tint colour")
+    if hue or sat != 1.0 or bright != 1.0 or contrast != 1.0:        # colour tweaks on top of the material / photo
+        tex = matchmat.adjust(tex, max(-180.0, min(hue, 180.0)), max(0.0, min(sat, 2.5)), max(0.3, min(bright, 1.8)), max(0.4, min(contrast, 1.8)))
 
     def work(progress, job):
         if perspective:
@@ -622,6 +946,212 @@ async def apply_texture(
         progress(job["total"])
         yield _maybe_up(out, upscale), 0, "Your texture", f"texture pasted ({'perspective' if perspective else mode})"
     return _start_simple_job({"kind": "inpaint", "object": "texture", "source": name}, 1, "Applying texture", work)
+
+
+@app.get("/api/licenses")
+def api_licenses():
+    from . import licenses
+    return licenses.report()
+
+
+def _auto_scatter(img, category, count, seed, lo, hi):
+    """Drop library objects of one category on the ground band (bottom of the picture), bigger when lower. Returns (image, placed)."""
+    import random as _r
+    from PIL import ImageOps, ImageDraw
+    cuts = []
+    for f in sorted(LIBDIR.glob("*.json")):
+        try:
+            d = json.loads(f.read_text())
+        except Exception:
+            continue
+        if d.get("category") == category and (LIBDIR / f"{d['id']}.png").is_file():
+            cuts.append(Image.open(LIBDIR / f"{d['id']}.png").convert("RGBA"))
+    if not cuts:
+        return img, 0
+    rnd = _r.Random(seed); W, H = img.size; out = img
+    pts = sorted(((int(rnd.uniform(0.06, 0.94) * W), int(rnd.uniform(0.86, 0.97) * H)) for _ in range(count)), key=lambda p: p[1])
+    for x, y in pts:
+        cut = rnd.choice(cuts); h = int(H * (lo + (hi - lo) * (y / H - 0.86) / 0.11)); w = max(4, int(h * cut.width / max(cut.height, 1)))
+        ob = ImageOps.mirror(cut) if rnd.random() < 0.5 else cut
+        box = Image.new("L", img.size, 0); ImageDraw.Draw(box).rectangle((x - w // 2, y - h, x + w // 2, y), fill=255)
+        out, _ = pipeline.composite_object(out, ob, box, "bottom", True, 0.5, 1.0)
+    return out, len(pts)
+
+
+@app.post("/api/preserve")
+async def api_preserve(
+    image: UploadFile = File(None), source_id: str = Form(""),
+    looks: str = Form("day,golden,dusk"), relight: float = Form(0.35), shadow: int = Form(1),
+    glass: float = Form(0.3), polish: float = Form(0.25), autocrop: int = Form(0), upscale: int = Form(0),
+    ai_sky: int = Form(0), ai_trees: int = Form(0), engine: str = Form("sd15"), wet: float = Form(0.0), people: int = Form(0), cars: int = Form(0), plants: int = Form(0), seed: int = Form(7),
+):
+    """Preserve-exactly mode: no AI repaint. Sky, light, shadow and glass reflections change; the building's pixels stay."""
+    if image is not None and image.filename:
+        sid = uuid.uuid4().hex[:10]
+        Image.open(io.BytesIO(await image.read())).convert("RGB").save(OUT / f"{sid}_input.png")
+    elif source_id and (OUT / f"{Path(source_id).name}_input.png").exists():
+        sid = Path(source_id).name
+    else:
+        raise HTTPException(400, "Upload an input image first.")
+    src = Image.open(OUT / f"{sid}_input.png").convert("RGB")
+    if max(src.size) > 4000:
+        src.thumbnail((4000, 4000), Image.LANCZOS)
+    if autocrop:
+        src = src.crop(pipeline.auto_crop_box(src))
+    src.save(OUT / f"{sid}_crop.png")
+    wanted = [k for k in looks.split(",") if k in skymod.SKIES][:5] or ["day"]
+    charged = _charge(len(wanted) * (int(bool(ai_sky)) + int(bool(ai_trees))), "AI sky/trees") if (ai_sky or ai_trees) else 0.0
+
+    def work(progress, job):
+        for k in wanted:
+            if (ai_sky or ai_trees) and engine in pipeline.ENGINES:
+                job["stage"] = f"AI sky/trees · {skymod.SKIES[k][0]}"
+                base, info0 = preservemod.ai_environment(src, k, bool(ai_sky), bool(ai_trees), engine, seed, progress=progress)
+                out, info = preservemod.preserve(base, k, 0.0 if ai_sky else relight, bool(shadow), max(0.0, min(glass, 1.0)),
+                                                 max(0.0, min(polish, 1.0)), keep_sky=bool(ai_sky))
+                info["notes"] = [n for n in info0["notes"] if "unchanged" not in n] + [n for n in info["notes"] if "unchanged" not in n]
+                same, shift = preservemod.fidelity(src, out, preservemod.building_mask(src))
+                info.update({"fidelity": same, "shift": shift}); info["notes"].append(f"{same:g}% of the building's pixels are unchanged.")
+            else:
+                out, info = preservemod.preserve(src, k, relight, bool(shadow), max(0.0, min(glass, 1.0)), max(0.0, min(polish, 1.0)))
+            notes = list(info["notes"])
+            for cat, n_, lo_, hi_ in (("Plants", plants, 0.06, 0.12), ("Cars", cars, 0.05, 0.08), ("People", people, 0.07, 0.10)):
+                if n_ > 0:
+                    out, put = _auto_scatter(out, cat, min(n_, 12), seed, lo_, hi_)
+                    notes.append(f"{put} {cat.lower()} placed on the ground." if put else f"No {cat.lower()} in your library: Objects panel > Install starter set.")
+            if wet > 0:
+                out = finishmod.add_reflection_ground(out, 0.12, max(0.0, min(wet, 1.0))); notes.append("Wet reflective ground added below the picture.")
+            job["notes"] = notes
+            progress(job["total"] / len(wanted))
+            lay = scoring.layout_score(src, out)     # lighting changes colours on purpose, so "pixels unchanged" falls at dusk/night: say what stays put
+            yield _maybe_up(out, upscale), 0, f"Preserved · {skymod.SKIES[k][0]} · {info['fidelity']:g}% unchanged · shape kept {lay:.0f}%", "preserve-exactly (no AI repaint)"
+    steps_ = pipeline.ENGINES[engine]["steps"] if engine in pipeline.ENGINES else 25
+    res = _start_simple_job({"kind": "preserve", "object": "preserve", "source": f"{sid}_crop.png", "looks": ",".join(wanted)},
+                            len(wanted) * ((ai_sky + ai_trees) * steps_ if (ai_sky or ai_trees) else 1), "Preserving your model", work, charged)
+    return {"job_id": res["job_id"] if isinstance(res, dict) and "job_id" in res else res, "source_id": sid}
+
+
+@app.post("/api/walkthrough")
+def api_walkthrough(image: UploadFile = File(None), source_id: str = Form(""), looks: str = Form("day,golden,dusk,night"),
+                    relight: float = Form(0.35), seconds: float = Form(6.0), width: int = Form(960)):
+    """Short time-of-day clip from Preserve-exactly frames (no AI, no GPU, no usage charge). GIF always, MP4 when ffmpeg is installed."""
+    from . import walkthrough
+    if image is not None and image.filename:
+        sid = uuid.uuid4().hex[:10]
+        Image.open(io.BytesIO(image.file.read())).convert("RGB").save(OUT / f"{sid}_input.png")
+    elif source_id and (OUT / f"{Path(source_id).name}_input.png").exists():
+        sid = Path(source_id).name
+    else:
+        raise HTTPException(400, "Upload an input image first.")
+    src = Image.open(OUT / f"{sid}_input.png").convert("RGB")
+    wanted = [k for k in looks.split(",") if k in skymod.SKIES][:6] or ["day", "golden", "dusk"]
+    fps = 12; width = max(480, min(int(width), 1600))
+    per = max(3, min(24, round(max(2.0, min(seconds, 20.0)) * fps / (len(wanted) if len(wanted) > 1 else 1))))
+    keys = walkthrough.key_frames(src, wanted, max(0.0, min(relight, 1.0)), width)
+    frames = walkthrough.build_frames(keys, per)
+    name = f"{sid}_walk_{uuid.uuid4().hex[:5]}"
+    made = walkthrough.save(frames, OUT / name, fps)
+    return {"source_id": sid, "frames": len(frames), "seconds": round(len(frames) / fps, 1), "gif": f"/outputs/{name}.gif",
+            "mp4": f"/outputs/{name}.mp4" if ".mp4" in made else None, "looks": wanted}
+
+
+@app.post("/api/suggest_parts")
+def api_suggest_parts(source_id: str = Form(...)):
+    """Where the gate and the name plate probably are on this model (CLIP scoring, a few seconds on CPU). A suggestion to confirm."""
+    from . import parts
+    sid = Path(source_id).name
+    f = OUT / f"{sid}_crop.png"
+    if not f.exists():
+        f = OUT / f"{sid}_input.png"
+    if not f.exists():
+        raise HTTPException(400, "Unknown model. Generate or Preserve once first.")
+    img = Image.open(f).convert("RGB"); W, H = img.size
+    try:
+        found = parts.suggest(img)
+    except Exception as e:
+        raise HTTPException(503, f"Could not load the detection model ({str(e)[:120]}). It needs internet once to download.")
+    for p_ in found:
+        x, y, w, h = p_["box"]; p_["rel"] = [x / W, y / H, w / W, h / H]
+    return {"parts": found, "width": W, "height": H}
+
+
+@app.post("/api/protect")
+async def api_protect(source_id: str = Form(...), kind: str = Form("exact"), mask: UploadFile = File(...), append: int = Form(1)):
+    """Remember an area of your model (name plate, gate, trim colour) so every later render keeps it."""
+    sid = Path(source_id).name
+    if not (OUT / f"{sid}_input.png").exists():
+        raise HTTPException(400, "Unknown model. Generate once first.")
+    mk = await _read_mask(mask)
+    try:
+        protectmod.save(OUT, sid, kind, mk, bool(append))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "protected": sorted(protectmod.load(OUT, sid))}
+
+
+@app.get("/api/protect/{source_id}")
+def api_protect_status(source_id: str):
+    return {"protected": sorted(protectmod.load(OUT, Path(source_id).name))}
+
+
+@app.delete("/api/protect/{source_id}")
+def api_protect_clear(source_id: str, kind: str = ""):
+    protectmod.clear(OUT, Path(source_id).name, kind or None)
+    return {"ok": True}
+
+
+@app.post("/api/restore")
+async def restore(source: str = Form(...), original: str = Form(...), mask: UploadFile = File(...),
+                  feather: float = Form(3.0), upscale: int = Form(0)):
+    """Bring a painted area back exactly as in the original model (lost name plate, gate, text, a window...)."""
+    name, img = _load_source(source)
+    _, orig = _load_source(original)
+    mk = await _read_mask(mask)
+
+    def work(progress, job):
+        out = finishmod.restore_from_original(img, orig, mk, max(0.0, min(feather, 15.0)))
+        progress(job["total"])
+        yield _maybe_up(out, upscale), 0, "Restored from original", "area restored from your model"
+    return _start_simple_job({"kind": "inpaint", "object": "restore", "source": name}, 1, "Restoring", work)
+
+
+@app.post("/api/apply_materials")
+async def apply_materials(source: str = Form(...), plan: str = Form(...), blend: float = Form(1.0), keep_shading: float = Form(0.8),
+                          feather: float = Form(1.5), upscale: int = Form(0)):
+    """Several saved surfaces, each with its own material, in ONE pass (walls, roof, floor, gate...).
+    plan = JSON [{"surface": id, "material": id, "scale": 1.0, "tint": "#rrggbb" (optional), "hue": 0, "sat": 1, "bright": 1}]"""
+    name, img = _load_source(source)
+    try:
+        items = json.loads(plan); assert isinstance(items, list) and 1 <= len(items) <= 12
+    except Exception:
+        raise HTTPException(400, "plan must be a JSON list of 1-12 {surface, material} items")
+    jobs = []
+    for it in items:
+        sf = SURFDIR / f"{Path(str(it.get('surface', ''))).name}.png"
+        if not sf.is_file():
+            raise HTTPException(400, f"Unknown saved surface: {it.get('surface')}")
+        tex = _material_image(str(it.get("material", "")))
+        if it.get("tint"):
+            try:
+                tc = str(it["tint"]).lstrip("#"); tex = matchmat.recolor(tex, tuple(int(tc[i:i + 2], 16) for i in (0, 2, 4)), 0.8)
+            except Exception:
+                raise HTTPException(400, "Bad tint colour")
+        h, sa, br = float(it.get("hue", 0)), float(it.get("sat", 1)), float(it.get("bright", 1))
+        if h or sa != 1.0 or br != 1.0:
+            tex = matchmat.adjust(tex, max(-180.0, min(h, 180.0)), max(0.0, min(sa, 2.5)), max(0.3, min(br, 1.8)), 1.0)
+        jobs.append((Image.open(sf).convert("L"), tex, float(it.get("scale", 1.0))))
+
+    def work(progress, job):
+        out = img
+        for k, (mk, tex, sc) in enumerate(jobs):
+            mk2 = mk.resize(out.size, Image.LANCZOS)
+            nxt = pipeline.apply_texture(out, mk2, tex, "tile", sc, max(0.0, min(blend, 1.0)), max(0.0, min(keep_shading, 1.0)))
+            if feather > 2.0:
+                nxt = edgemod.edge_blend(out, nxt, mk2, max(0.0, min(feather, 20.0)), 0.0)
+            out = nxt
+            progress(job["total"] / len(jobs))
+        yield _maybe_up(out, upscale), 0, f"{len(jobs)} surfaces re-textured", "materials on several surfaces"
+    return _start_simple_job({"kind": "inpaint", "object": "materials", "source": name}, len(jobs), "Applying materials", work)
 
 
 @app.post("/api/add_text")
@@ -740,7 +1270,7 @@ async def api_sky_swap(
 
 
 # ---------- material library ----------
-MATDIR = OUT / "materials"; MATDIR.mkdir(exist_ok=True)
+MATDIR = UserPath(OUT_ROOT, "materials")
 
 
 def _material_image(mid):
@@ -821,7 +1351,7 @@ async def api_glass(
 
 
 # ---------- named surfaces (saved selections) ----------
-SURFDIR = OUT / "surfaces"; SURFDIR.mkdir(exist_ok=True)
+SURFDIR = UserPath(OUT_ROOT, "surfaces")
 
 
 @app.get("/api/surfaces")
@@ -867,7 +1397,7 @@ def sheet(job_id: str, index: int):
     from fastapi.responses import Response
     h = next((x for x in _read_history() if x["id"] == job_id), None)
     if not h and job_id in JOBS:
-        j = JOBS[job_id]; h = {"settings": j["settings"], "options": j["options"], "input_url": j.get("input_url", "")}
+        j = _own_job(job_id); h = {"settings": j["settings"], "options": j["options"], "input_url": j.get("input_url", "")}
     if not h or not (0 <= index < len(h["options"])):
         raise HTTPException(404, "Unknown render")
     pg = _sheet_page(h, h["options"][index])
@@ -998,7 +1528,7 @@ async def api_scatter(
 
 
 # ---------- server-side projects ----------
-PROJDIR = OUT / "projects"; PROJDIR.mkdir(exist_ok=True)
+PROJDIR = UserPath(OUT_ROOT, "projects")
 
 
 def _proj_read(pid):
@@ -1055,11 +1585,16 @@ def projects_delete(pid: str):
 
 
 # ---------- client review links ----------
-REVDIR = OUT / "reviews"; REVDIR.mkdir(exist_ok=True)
+REVDIR = UserPath(OUT_ROOT, "reviews")
+REVINDEX = OUT_ROOT / "review_index"; REVINDEX.mkdir(exist_ok=True)      # token -> owner, so public links find the right folder
 
 
 def _rev_read(token):
-    f = REVDIR / f"{Path(token).name}.json"
+    tok = Path(token).name
+    ix = REVINDEX / tok
+    if ix.is_file():
+        CURRENT_USER.set(ix.read_text().strip())          # public link: work in the owner's folder for the rest of this request
+    f = REVDIR / f"{tok}.json"
     if not f.is_file() or len(Path(token).name) != 20:
         raise HTTPException(404, "This review link does not exist")
     return json.loads(f.read_text())
@@ -1085,6 +1620,7 @@ def _make_review(title, opts, input_url="", intro=""):
     d = {"token": uuid.uuid4().hex[:20], "title": title[:120], "intro": intro[:1000], "options": clean, "versions": [],
          "input": inp if inp and (OUT / inp).is_file() else "", "comments": [], "votes": {}, "created": time.time()}
     _rev_write(d)
+    (REVINDEX / d["token"]).write_text(CURRENT_USER.get())
     return {"token": d["token"], "url": f"/review/{d['token']}"}
 
 
@@ -1211,7 +1747,7 @@ def reviews_resolve(token: str, index: int = Form(...)):
 
 @app.delete("/api/reviews/{token}")
 def reviews_delete(token: str):
-    (REVDIR / f"{Path(token).name}.json").unlink(missing_ok=True)
+    (REVDIR / f"{Path(token).name}.json").unlink(missing_ok=True); (REVINDEX / Path(token).name).unlink(missing_ok=True)
     return {"ok": True}
 
 
@@ -1269,23 +1805,35 @@ def _sheet_page(h, o):
     render = Image.open(OUT / Path(o["url"]).name).convert("RGB"); render.thumbnail((900, 1000))
     pg.paste(render, (60, 160))
     x0 = 60 + render.width + 50; y = 160
-    inp = h.get("input_url") or ""
+    inp = h.get("input_url") or o.get("before") or ""
     if inp and (OUT / Path(inp).name).is_file():
-        im = Image.open(OUT / Path(inp).name).convert("RGB"); im.thumbnail((360, 440))
+        im = Image.open(OUT / Path(inp).name).convert("RGB"); im.thumbnail((330, 380))
         d.text((x0, y), "Your 3D model", fill=(90, 90, 90), font=font(20)); pg.paste(im, (x0, y + 30)); y += im.height + 70
-    d.text((x0, y), "Palette", fill=(90, 90, 90), font=font(20)); y += 30
-    for i, c in enumerate(o.get("swatch", [])[:6]):
-        d.rectangle((x0 + i * 70, y, x0 + i * 70 + 60, y + 60), fill=c, outline=(160, 160, 160))
-    y += 85
+    if o.get("swatch"):
+        d.text((x0, y), "Palette", fill=(90, 90, 90), font=font(20)); y += 30
+        for i, c in enumerate(o.get("swatch", [])[:6]):
+            d.rectangle((x0 + i * 70, y, x0 + i * 70 + 60, y + 60), fill=c, outline=(160, 160, 160))
+        y += 85
     names = {"walls": "Walls", "ceiling": "Soffit", "frames": "Frames", "gate": "Gate", "compound": "Side wall", "railing": "Railing", "ground": "Ground"}
-    d.text((x0, y), "Materials", fill=(90, 90, 90), font=font(20)); y += 30
+    if any((o.get("materials") or {}).get(k) for k in names):
+        d.text((x0, y), "Materials", fill=(90, 90, 90), font=font(20)); y += 30
     for k, lab in names.items():
         v = (o.get("materials") or {}).get(k)
         if v:
             t = v if isinstance(v, str) else ", ".join(b for b in (_color_label(v["color"]) if v.get("color") else "", v.get("texture", ""), v.get("material", "")) if b)
             d.text((x0, y), f"{lab}: {t}"[:46], fill=(30, 30, 30), font=font(20)); y += 28
-    if o.get("structure") is not None:
-        y += 12; d.text((x0, y), f"Structure match {o['structure']}%   Colour match {o['color'] if o.get('color') is not None else 'n/a'}%", fill=(30, 30, 30), font=font(20))
+    from .sheet_text import plain_scores, what_changed
+    import textwrap
+    def para(text, indent=""):
+        nonlocal y
+        for k, line in enumerate(textwrap.wrap(text, 58)):
+            d.text((x0 + (0 if k == 0 else 16), y), (indent if k == 0 else "") + line, fill=(30, 30, 30), font=font(18)); y += 24
+    y += 14; d.text((x0, y), "How close to your model", fill=(90, 90, 90), font=font(20)); y += 30
+    for t, sent in plain_scores(o) or [("", "Edited image: scores apply to full renders only.")]:
+        para((t + ": " if t else "") + sent)
+    y += 10; d.text((x0, y), "What was changed", fill=(90, 90, 90), font=font(20)); y += 30
+    for t in what_changed(o)[:6]:
+        para(t, "- ")
     d.text((60, H - 50), "AI concept for presentation. Final materials and geometry per the 3D model.", fill=(130, 130, 130), font=font(18))
     return pg
 
@@ -1331,69 +1879,148 @@ async def api_deck(urls: str = Form(...), title: str = Form("Facade concepts")):
 
 
 # ---------- match a render to a reference look ----------
+def _match_params(**kw):
+    """Validate the match-reference form values once, for both the job and the live preview."""
+    if kw["arch_kind"] not in ("auto", "pointed", "round", "box_round", "box_pointed", "shape"):
+        raise HTTPException(400, "arch_kind must be auto, pointed, round, box_round, box_pointed or shape")
+    def lst(key, conv, msg, n):
+        try:
+            return [conv(b) for b in json.loads(kw[key] or "[]")][:n]
+        except Exception:
+            raise HTTPException(400, msg)
+    kw["lamp_pts"] = lst("lamps", lambda p: (float(p[0]), float(p[1])), "lamps must be a JSON list of [x, y] fractions", 12)
+    kw["arch_list"] = lst("arch_boxes", lambda b: tuple(float(v) for v in b[:4]), "arch_boxes must be a JSON list of [x, y, w, h] pixel boxes", 20)
+    kw["remove_list"] = lst("remove_boxes", lambda b: tuple(int(v) for v in b), "remove_boxes must be a JSON list of [x0, y0, x1, y1] pixel boxes", 6)
+    try:
+        sb = json.loads(kw.get("sky_box") or "null")
+        kw["sky_rect"] = tuple(max(0.0, min(1.0, float(v))) for v in sb) if sb else None
+    except Exception:
+        raise HTTPException(400, "sky_box must be [x0, y0, x1, y1] as fractions of the reference")
+    def box(key, n):
+        try:
+            v = json.loads(kw.get(key) or "null")
+            return tuple(float(x) for x in v[:n]) if v else None
+        except Exception:
+            raise HTTPException(400, f"{key} must be a list of {n} numbers")
+    kw["gate_rect"], kw["gate_ref_rect"], kw["plate_rect"] = box("gate_box", 4), box("gate_ref_box", 4), box("plate_box", 4)
+    if kw.get("glass_style") not in ("dark", "reflect", "none"):
+        raise HTTPException(400, "glass_style must be dark, reflect or none")
+    return kw
+
+
+def _apply_match(img, ref, P, gls=None, soff=None, scale=1.0):
+    """Run the finishing steps. Returns (image, steps, notes); notes say, in plain words, why a step did nothing.
+    scale resizes pixel boxes when img is a reduced preview."""
+    out = img; steps, notes = [], []
+    sc = lambda b: tuple(v * scale for v in b)
+    if P["swap_sky"]:
+        cover = float((np.array(segment.auto_sky(out, 5)[0]) > 127).mean())
+        if cover < 0.02:
+            notes.append("Sky: no sky was found in this picture (is it cropped, or fully covered?), so it was left alone.")
+        else:
+            patch = None
+            if P["sky_rect"] and P["sky_rect"][2] > P["sky_rect"][0] + 0.01 and P["sky_rect"][3] > P["sky_rect"][1] + 0.01:
+                r = P["sky_rect"]; patch = ref.crop((int(r[0] * ref.width), int(r[1] * ref.height), int(r[2] * ref.width), int(r[3] * ref.height)))
+            out, q = finishmod.sky_from_reference(out, ref, 0.2, patch=patch); steps.append("sky")
+            if patch is None and q < 0.9:
+                notes.append("Sky: the reference has no clean sky area (trees or buildings cover it), so a small piece was stretched. Pick the sky yourself on the reference thumbnail.")
+    if P["foliage"]:
+        out, k = finishmod.add_foliage_from_reference(out, ref)
+        if k == 0.0: notes.append("Trees: there is no free space beside the building (it fills the picture), so no trees were added.")
+        else: steps.append("foliage")
+    if P["grade"] > 0:
+        out = finishmod.grade_to_reference(out, ref, max(0.0, min(P["grade"], 1.0))); steps.append("grade")
+    if P["arches"]:
+        if P["arches"] == 3:
+            ms = finishmod.arches_exact(out.size, [sc(b) for b in P["arch_list"]], "pointed" if P["arch_kind"] == "pointed" else "round")
+            if not ms: notes.append("Arches: none are placed yet. Detect or add some with the Arches tool.")
+        elif P["arches"] == 2 and gls is not None:
+            ms = finishmod.arch_hulls(gls) if P["arch_kind"] == "shape" else finishmod.arches_from_boxes(gls, "pointed" if P["arch_kind"] == "box_pointed" else "round")
+            if not ms: notes.append("Arches: the painted areas were too small or too wide to turn into arches.")
+        else:
+            bx, kd = finishmod.detect_arches(out, kind=P["arch_kind"] if P["arch_kind"] in ("pointed", "round") else "auto", return_kind=True)
+            ms = finishmod.arch_masks(out, bx, kd) if bx else []
+            if not ms: notes.append("Arches: none found automatically (soft shading or textured walls hide the outline). Use 'Detect arches → drag to fix' or draw them.")
+        gs = P.get("glass_style", "dark")
+        for m in ms:
+            if gs == "dark": out = finishmod.dark_glass(out, m)
+            elif gs == "reflect": out = finishmod.reflect_glass(out, m)
+        for m in ms: out = finishmod.glow_outline(out, m, strength=0.8)
+        if ms: steps.append(f"{len(ms)} arches ({'dark glass' if gs == 'dark' else 'reflection only' if gs == 'reflect' else 'outline only'} + glow)")
+    if P.get("gate_rect"):
+        gx, gy, gw, gh = sc(P["gate_rect"]); gm = Image.new("L", out.size, 0); ImageDraw.Draw(gm).rectangle((gx, gy, gx + gw, gy + gh), fill=255)
+        if P.get("gate_ref_rect") and P["gate_ref_rect"][2] > P["gate_ref_rect"][0] + 0.01:
+            r = P["gate_ref_rect"]; tex = ref.crop((int(r[0] * ref.width), int(r[1] * ref.height), int(r[2] * ref.width), int(r[3] * ref.height)))
+            out = pipeline.apply_texture(out, gm, tex, "fit", 1.0, 1.0, 0.35); steps.append("gate pasted from the reference")
+        else:
+            notes.append("Gate: a gate box is placed but no gate area was picked on the reference, so it was left alone.")
+    if P.get("plate_rect") and P.get("plate_text"):
+        px, py, pw, ph = sc(P["plate_rect"]); pm = Image.new("L", out.size, 0); ImageDraw.Draw(pm).rectangle((px, py, px + pw, py + ph), fill=255)
+        out = pipeline.add_text(out, pm, P["plate_text"], "Serif", (46, 46, 50), "raised", "center"); steps.append("name plate text")
+    if P["remove_list"]:
+        for b in P["remove_list"]: out = finishmod.remove_region(out, tuple(int(v) for v in sc(b)))
+        steps.append("removed object")
+    if P["road"] > 0:
+        by = P["base_y"]
+        out = finishmod.wet_road(out, by, max(0.0, min(P["road"], 1.0))); steps.append("wet road")
+    if soff is not None:
+        out = finishmod.add_downlights(out, soff, max(1, min(P["downlights"], 20))); steps.append("downlights")
+    if gls is not None and P["trim"]:
+        out = finishmod.add_trim_glow(out, gls); steps.append("trim glow")
+    if P["lamp_pts"]:
+        out = finishmod.add_wall_lamps(out, P["lamp_pts"]); steps.append("lamps")
+    if P["reflect_pad"] > 0:
+        out = finishmod.add_reflection_ground(out, min(P["reflect_pad"], 0.4)); steps.append("reflective ground added below")
+    if not steps and not notes: notes.append("Nothing was switched on.")
+    return out, steps, notes
+
+
 @app.post("/api/match_reference")
 async def api_match_reference(
     source: str = Form(...), reference: UploadFile = File(...),
     grade: float = Form(0.7), swap_sky: int = Form(1), foliage: int = Form(1), road: float = Form(0.0), base_y: float = Form(0.9),
     downlights: int = Form(0), soffit: UploadFile = File(None), glass: UploadFile = File(None), trim: int = Form(0),
-    lamps: str = Form("[]"), upscale: int = Form(0), arches: int = Form(0), arch_kind: str = Form("auto"), arch_boxes: str = Form("[]"), remove_boxes: str = Form("[]"),
+    lamps: str = Form("[]"), upscale: int = Form(0), arches: int = Form(0), arch_kind: str = Form("auto"), arch_boxes: str = Form("[]"),
+    remove_boxes: str = Form("[]"), sky_box: str = Form("null"), reflect_pad: float = Form(0.0),
+    glass_style: str = Form("dark"), gate_box: str = Form("null"), gate_ref_box: str = Form("null"), plate_box: str = Form("null"), plate_text: str = Form(""),
 ):
-    """Pull a render toward a reference image: sky, side foliage, colour grade, wet road, plus optional lights on
-    a soffit (downlights), glass openings (warm outline) and wall lamps (list of [x, y] fractions)."""
+    """Pull a render toward a reference image: sky, side foliage, colour grade, arches, wet road and more.
+    The result lists in plain words which steps ran and why any did nothing."""
     name, img = _load_source(source)
     ref = Image.open(io.BytesIO(await reference.read())).convert("RGB")
     soff = await _read_mask(soffit) if soffit is not None and soffit.filename and downlights > 0 else None
     gls = await _read_mask(glass) if glass is not None and glass.filename and (trim or arches == 2) else None
-    if arch_kind not in ("auto", "pointed", "round", "box_round", "box_pointed", "shape"):
-        raise HTTPException(400, "arch_kind must be auto, pointed, round, box_round, box_pointed or shape")
-    try:
-        lamp_pts = [(float(a), float(b)) for a, b in json.loads(lamps or "[]")][:12]
-    except Exception:
-        raise HTTPException(400, "lamps must be a JSON list of [x, y] fractions")
-
-    try:
-        arch_list = [tuple(float(v) for v in b[:4]) for b in json.loads(arch_boxes or "[]")][:20]
-    except Exception:
-        raise HTTPException(400, "arch_boxes must be a JSON list of [x, y, w, h] pixel boxes")
-    try:
-        remove_list = [tuple(int(v) for v in b) for b in json.loads(remove_boxes or "[]")][:6]
-    except Exception:
-        raise HTTPException(400, "remove_boxes must be a JSON list of [x0, y0, x1, y1] pixel boxes")
+    P = _match_params(grade=grade, swap_sky=swap_sky, foliage=foliage, road=road, base_y=base_y, downlights=downlights, trim=trim, lamps=lamps,
+                      arches=arches, arch_kind=arch_kind, arch_boxes=arch_boxes, remove_boxes=remove_boxes, sky_box=sky_box, reflect_pad=reflect_pad,
+                      glass_style=glass_style, gate_box=gate_box, gate_ref_box=gate_ref_box, plate_box=plate_box, plate_text=plate_text)
 
     def work(progress, job):
-        out = img; steps = []
-        if swap_sky:
-            out, q = finishmod.sky_from_reference(out, ref, 0.2); steps.append("sky")
-        if foliage:
-            out, _ = finishmod.add_foliage_from_reference(out, ref); steps.append("foliage")
-        if grade > 0:
-            out = finishmod.grade_to_reference(out, ref, max(0.0, min(grade, 1.0))); steps.append("grade")
-        if arches:
-            if arches == 3:                          # arches the user placed / dragged in the editor
-                ms = finishmod.arches_exact(out.size, arch_list, "pointed" if arch_kind == "pointed" else "round")
-            elif arches == 2 and gls is not None:      # openings come from the user's own painted / click-selected areas
-                ms = finishmod.arch_hulls(gls) if arch_kind == "shape" else finishmod.arches_from_boxes(gls, "pointed" if arch_kind == "box_pointed" else "round")
-            else:
-                bx, kd = finishmod.detect_arches(out, kind=arch_kind if arch_kind in ("pointed", "round") else "auto", return_kind=True)
-                ms = finishmod.arch_masks(out, bx, kd) if bx else []
-            if not ms: steps.append("arches: none found")
-            for m in ms: out = finishmod.dark_glass(out, m)
-            for m in ms: out = finishmod.glow_outline(out, m, strength=0.8)
-            if ms: steps.append(f"{len(ms)} arches (glass + glow)")
-        if remove_list:
-            for b in remove_list: out = finishmod.remove_region(out, b)
-            steps.append("removed object")
-        if road > 0:
-            out = finishmod.wet_road(out, base_y, max(0.0, min(road, 1.0))); steps.append("wet road")
-        if soff is not None:
-            out = finishmod.add_downlights(out, soff, max(1, min(downlights, 20))); steps.append("downlights")
-        if gls is not None and trim:
-            out = finishmod.add_trim_glow(out, gls); steps.append("trim glow")
-        if lamp_pts:
-            out = finishmod.add_wall_lamps(out, lamp_pts); steps.append("lamps")
+        out, steps, notes = _apply_match(img, ref, P, gls, soff)
+        job["notes"] = notes
         progress(job["total"])
         yield _maybe_up(out, upscale), 0, "Matched to reference", "match reference: " + ", ".join(steps)
     return _start_simple_job({"kind": "inpaint", "object": "match", "source": name}, 1, "Matching the reference", work)
+
+
+@app.post("/api/match_preview")
+async def api_match_preview(
+    source: str = Form(...), reference: UploadFile = File(...),
+    grade: float = Form(0.7), swap_sky: int = Form(1), foliage: int = Form(1), road: float = Form(0.0), base_y: float = Form(0.9),
+    arches: int = Form(0), arch_kind: str = Form("auto"), arch_boxes: str = Form("[]"), sky_box: str = Form("null"), reflect_pad: float = Form(0.0),
+    glass: UploadFile = File(None), glass_style: str = Form("dark"), gate_box: str = Form("null"), gate_ref_box: str = Form("null"), plate_box: str = Form("null"), plate_text: str = Form(""),
+):
+    """Fast, small preview of the same steps (no job, no GPU): used for the live preview while toggling options."""
+    name, img = _load_source(source)
+    ref = Image.open(io.BytesIO(await reference.read())).convert("RGB")
+    k = min(1.0, 640.0 / max(img.size)); small = img.resize((max(1, int(img.width * k)), max(1, int(img.height * k)))) if k < 1 else img
+    rk = min(1.0, 800.0 / max(ref.size)); ref = ref.resize((max(1, int(ref.width * rk)), max(1, int(ref.height * rk)))) if rk < 1 else ref
+    gls = (await _read_mask(glass)).resize(small.size) if glass is not None and glass.filename and arches == 2 else None
+    P = _match_params(grade=grade, swap_sky=swap_sky, foliage=foliage, road=road, base_y=base_y, downlights=0, trim=0, lamps="[]",
+                      arches=arches, arch_kind=arch_kind, arch_boxes=arch_boxes, remove_boxes="[]", sky_box=sky_box, reflect_pad=reflect_pad,
+                      glass_style=glass_style, gate_box=gate_box, gate_ref_box=gate_ref_box, plate_box=plate_box, plate_text=plate_text)
+    out, steps, notes = _apply_match(small, ref, P, gls, None, scale=k)
+    fn = f"prev_{uuid.uuid4().hex[:8]}.jpg"; out.save(OUT / fn, quality=82)
+    return {"url": f"/outputs/{fn}", "steps": steps, "notes": notes}
 
 
 @app.post("/api/detect_arches")
@@ -1404,3 +2031,123 @@ async def api_detect_arches(source: str = Form(...), arch_kind: str = Form("auto
         raise HTTPException(400, "arch_kind must be auto, pointed, round, box_round, box_pointed or shape")
     boxes, kind = finishmod.detect_arches(img, kind=arch_kind, return_kind=True)
     return {"count": len(boxes), "boxes": boxes, "kind": kind, "size": list(img.size)}
+
+
+@app.post("/api/styles")
+def api_add_style(label: str = Form(...), prompt: str = Form(...), negative: str = Form(""), replace_base: int = Form(1), client: str = Form("")):
+    """Save your own style (name + description) so it shows up next to the built-in ones."""
+    try:
+        key = presetmod.add_custom(label, prompt, negative, bool(replace_base), client)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"key": key, "label": PRESETS[key]["label"]}
+
+
+@app.get("/api/styles/pack")
+def api_style_pack(client: str = ""):
+    from fastapi.responses import Response
+    data = presetmod.export_pack(client.strip())
+    fn = "styles_" + (presetmod._re.sub(r"[^a-z0-9]+", "_", client.lower()).strip("_") or "all") + ".json"
+    return Response(json.dumps(data, indent=1), media_type="application/json", headers={"Content-Disposition": f'attachment; filename="{fn}"'})
+
+
+@app.post("/api/styles/pack")
+async def api_style_pack_import(pack: UploadFile = File(...), client: str = Form("")):
+    try:
+        n = presetmod.import_pack(json.loads((await pack.read()).decode("utf-8", "replace")), client.strip() or None)
+    except (ValueError, json.JSONDecodeError) as e:
+        raise HTTPException(400, str(e) or "This is not a style pack file.")
+    return {"added": n}
+
+
+@app.post("/api/check_image")
+async def api_check_image(image: UploadFile = File(...)):
+    from . import checks
+    try:
+        return checks.check_image(Image.open(io.BytesIO(await image.read())))
+    except Exception:
+        raise HTTPException(400, "This file could not be read as a picture.")
+
+
+@app.post("/api/straighten")
+async def api_straighten(image: UploadFile = File(...), degrees: float = Form(None)):
+    """Level a tilted phone photo. Without `degrees` the tilt is measured automatically."""
+    from . import checks
+    from fastapi.responses import Response
+    try:
+        im = ImageOps.exif_transpose(Image.open(io.BytesIO(await image.read()))).convert("RGB")
+    except Exception:
+        raise HTTPException(400, "This file could not be read as a picture.")
+    if degrees is None:
+        degrees = checks.estimate_tilt_image(im) or 0.0
+    degrees = max(-15.0, min(15.0, float(degrees)))
+    out = io.BytesIO(); checks.straighten(im, degrees).save(out, "JPEG", quality=93)
+    return Response(out.getvalue(), media_type="image/jpeg", headers={"X-Straightened-Degrees": str(round(degrees, 1))})
+
+
+@app.delete("/api/styles/{key}")
+def api_delete_style(key: str):
+    if not presetmod.delete_custom(key):
+        raise HTTPException(404, "Only your own styles can be deleted")
+    return {"ok": True}
+
+
+@app.post("/api/place_spots")
+async def api_place_spots(
+    source: str = Form(...), spots: str = Form(...), library_id: str = Form(""), photo: UploadFile = File(None),
+    anchor: str = Form("bottom"), shadow: int = Form(1), match: float = Form(0.5), upscale: int = Form(0),
+):
+    """Drop one object at each clicked spot. spots = JSON [[x, y, height], ...] as fractions of the picture:
+    (x, y) is where the object stands (or hangs from) and height is its size as a fraction of picture height. No AI pass: instant."""
+    name, img = _load_source(source)
+    try:
+        pts = [(float(a), float(b), float(c)) for a, b, c in json.loads(spots)][:20]
+        assert pts
+    except Exception:
+        raise HTTPException(400, "spots must be a non-empty JSON list of [x, y, height] fractions")
+    if library_id:
+        lf = LIBDIR / f"{Path(library_id).name}.png"
+        if not lf.is_file():
+            raise HTTPException(400, "Unknown library object")
+        ph = Image.open(lf)
+    elif photo is not None and photo.filename:
+        ph = Image.open(io.BytesIO(await photo.read()))
+    else:
+        raise HTTPException(400, "Choose an object from the library or upload a photo.")
+    anchor = anchor if anchor in ("bottom", "top", "center") else "bottom"
+
+    def work(progress, job):
+        cut = pipeline.cutout(ph); bb = cut.getchannel("A").point(lambda v: 255 if v > 24 else 0).getbbox() or (0, 0, cut.width, cut.height)
+        asp = (bb[2] - bb[0]) / max(1, bb[3] - bb[1]); out = img
+        for fx, fy, fh in pts:
+            h = max(8, int(max(0.02, min(fh, 0.9)) * img.height)); w = max(8, int(h * asp)); cx, cy = fx * img.width, fy * img.height
+            box = (int(cx - w / 2), int(cy - h) if anchor == "bottom" else int(cy) if anchor == "top" else int(cy - h / 2))
+            m = Image.new("L", img.size, 0); ImageDraw.Draw(m).rectangle((box[0], box[1], box[0] + w, box[1] + h), fill=255)
+            out, _ = pipeline.composite_object(out, cut, m, anchor, bool(shadow), max(0.0, min(match, 1.0)), 1.0)
+        progress(job["total"])
+        yield _maybe_up(out, upscale), 0, f"{len(pts)} object(s) placed", "placed objects at clicked spots"
+    return _start_simple_job({"kind": "inpaint", "object": "spots", "source": name}, 1, "Placing objects", work)
+
+
+@app.post("/api/style_from_image")
+async def api_style_from_image(image: UploadFile = File(...)):
+    """Describe a building picture as a style: palette, light, greenery, symmetry, openings. You edit the text before saving."""
+    try:
+        im = Image.open(io.BytesIO(await image.read())).convert("RGB")
+    except Exception:
+        raise HTTPException(400, "Could not read that picture")
+    return presetmod.describe_image(im)
+
+
+@app.post("/api/style_from_board")
+async def api_style_from_board(images: list[UploadFile] = File(...)):
+    """Several pictures of the same kind of architecture (saved pins, photos) -> one merged style + the most typical picture."""
+    ims = []
+    for f in images[:12]:
+        try:
+            ims.append(Image.open(io.BytesIO(await f.read())).convert("RGB"))
+        except Exception:
+            continue
+    if len(ims) < 2:
+        raise HTTPException(400, "Choose at least two readable pictures.")
+    return presetmod.describe_board(ims)
