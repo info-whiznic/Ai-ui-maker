@@ -983,7 +983,7 @@ async def api_preserve(
     image: UploadFile = File(None), source_id: str = Form(""),
     looks: str = Form("day,golden,dusk"), relight: float = Form(0.35), shadow: int = Form(1),
     glass: float = Form(0.3), polish: float = Form(0.25), autocrop: int = Form(0), upscale: int = Form(0),
-    ai_sky: int = Form(0), ai_trees: int = Form(0), engine: str = Form("sd15"), wet: float = Form(0.0), people: int = Form(0), cars: int = Form(0), plants: int = Form(0), seed: int = Form(7),
+    ai_sky: int = Form(0), ai_trees: int = Form(0), lights: float = Form(0.8), engine: str = Form("sd15"), wet: float = Form(0.0), people: int = Form(0), cars: int = Form(0), plants: int = Form(0), seed: int = Form(7),
 ):
     """Preserve-exactly mode: no AI repaint. Sky, light, shadow and glass reflections change; the building's pixels stay."""
     if image is not None and image.filename:
@@ -1008,12 +1008,12 @@ async def api_preserve(
                 job["stage"] = f"AI sky/trees · {skymod.SKIES[k][0]}"
                 base, info0 = preservemod.ai_environment(src, k, bool(ai_sky), bool(ai_trees), engine, seed, progress=progress)
                 out, info = preservemod.preserve(base, k, 0.0 if ai_sky else relight, bool(shadow), max(0.0, min(glass, 1.0)),
-                                                 max(0.0, min(polish, 1.0)), keep_sky=bool(ai_sky))
+                                                 max(0.0, min(polish, 1.0)), keep_sky=bool(ai_sky), lights=max(0.0, min(lights, 1.0)))
                 info["notes"] = [n for n in info0["notes"] if "unchanged" not in n] + [n for n in info["notes"] if "unchanged" not in n]
                 same, shift = preservemod.fidelity(src, out, preservemod.building_mask(src))
                 info.update({"fidelity": same, "shift": shift}); info["notes"].append(f"{same:g}% of the building's pixels are unchanged.")
             else:
-                out, info = preservemod.preserve(src, k, relight, bool(shadow), max(0.0, min(glass, 1.0)), max(0.0, min(polish, 1.0)))
+                out, info = preservemod.preserve(src, k, relight, bool(shadow), max(0.0, min(glass, 1.0)), max(0.0, min(polish, 1.0)), lights=max(0.0, min(lights, 1.0)))
             notes = list(info["notes"])
             for cat, n_, lo_, hi_ in (("Plants", plants, 0.06, 0.12), ("Cars", cars, 0.05, 0.08), ("People", people, 0.07, 0.10)):
                 if n_ > 0:

@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from . import finish, segment, shadows, sky as skymod, glass as glassmod
+from . import finish, lights as lights_mod, segment, shadows, sky as skymod, glass as glassmod
 
 
 _ARCH_CACHE = {}
@@ -48,7 +48,7 @@ def fidelity(src, out, mask=None, tol=24):
     return round(float((d < tol).mean() * 100), 1), round(float(d.mean()), 1)
 
 
-def preserve(img, look="day", relight=0.35, shadow=True, glass=0.3, polish=0.25, keep_sky=False):
+def preserve(img, look="day", relight=0.35, shadow=True, glass=0.3, polish=0.25, keep_sky=False, lights=0.0):
     """Returns (image, info dict). `relight` 0 keeps the facade colours untouched, 1 matches the sky's mood fully."""
     img = img.convert("RGB")
     info = {"notes": []}
@@ -76,6 +76,12 @@ def preserve(img, look="day", relight=0.35, shadow=True, glass=0.3, polish=0.25,
                 union |= (m > 0).astype(np.uint8)
             out = glassmod.glass_effect(out, Image.fromarray(union * 255), look if look in skymod.SKIES else "day", glass, 0.0, 0.3)
             info["notes"].append(f"Glass reflections on {len(boxes)} arched openings.")
+    if lights > 0 and look in ("night", "dusk"):
+        try:
+            out, ln = lights_mod.apply(out, look, lights, sk if frac >= 0.01 else None, None, src=img)
+            info["notes"] += ln
+        except Exception:
+            pass
     if polish > 0:      # gentle local contrast, nothing is repainted
         a = np.array(out).astype(np.float32)
         blur = cv2.GaussianBlur(a, (0, 0), 6)

@@ -1354,3 +1354,17 @@ def test_on_dark_lifts_dark_accents_only():
     from app import brand
     assert brand.on_dark((224, 164, 88)) == (224, 164, 88)
     assert sum(brand.on_dark((18, 110, 86))) > sum((18, 110, 86)) + 200
+
+
+def test_night_lights_light_windows_only_at_night():
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from app import lights
+    im = Image.new("RGB", (600, 600), (200, 190, 175)); d = ImageDraw.Draw(im)
+    d.rectangle((100, 200, 220, 420), fill=(70, 80, 95)); d.rectangle((380, 200, 500, 420), fill=(70, 80, 95))
+    wm = lights.window_mask(im); assert wm[300, 160] and wm[300, 440] and not wm[100, 100]
+    out, notes = lights.apply(im, "night", 0.8, src=im)
+    a = np.array(out).astype(int)
+    assert a[300, 160, 0] > a[300, 160, 2] + 40 and any("lit from inside" in n for n in notes)       # warm: red above blue
+    same, n2 = lights.apply(im, "day", 0.8, src=im); assert n2 == [] and np.array(same).tolist() == np.array(im).tolist()
+    assert lights.apply(im, "night", 0.0, src=im)[1] == []

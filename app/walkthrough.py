@@ -17,7 +17,7 @@ def key_frames(src, looks, relight, max_w):
         src = src.resize((max_w, round(src.height * max_w / src.width)), Image.LANCZOS)
     out = []
     for k in looks:
-        im, _ = preservemod.preserve(src, k, relight, True, 0.3, 0.25)
+        im, _ = preservemod.preserve(src, k, relight, True, 0.3, 0.25, lights=0.8)
         out.append(im.convert("RGB"))
     return out
 
