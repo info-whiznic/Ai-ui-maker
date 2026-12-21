@@ -1112,6 +1112,7 @@ def _accounts_client(monkeypatch, tmp_path, plan_units=None):
     from fastapi.testclient import TestClient
     from app import main, accounts
     monkeypatch.setattr(main, "ACC", accounts.Accounts(tmp_path / "acc.db"))
+    monkeypatch.setattr(accounts, "PLANS_FILE", tmp_path / "plans.json")
     monkeypatch.setattr(main, "ALLOW_SIGNUP", True)
     main._login_hits.clear()
     return TestClient(main.app), main
@@ -1439,3 +1440,23 @@ def test_language_files_are_served_and_valid(client):
     html = open("static/index.html").read() + open("static/review.html").read()
     missing = [k for k in ("Generate options", "Send comment", "I prefer this one", "Save branding") if k not in html]
     assert not missing                                                         # the keys we translate still exist in the pages
+
+
+def test_admin_plan_editor_validates_and_applies(monkeypatch, tmp_path):
+    import json
+    from app import accounts
+    c, main = _accounts_client(monkeypatch, tmp_path)
+    monkeypatch.setattr(main, "ADMIN_EMAILS", {"boss@b.co"})
+    ha, hb = _signup(c, "boss@b.co"), _signup(c, "user@b.co")
+    assert c.get("/api/admin/plans", headers=hb).status_code == 403 and c.post("/api/admin/plans", headers=hb, data={"plans": "{}"}).status_code == 403
+    cur = c.get("/api/admin/plans", headers=ha).json()["plans"]; assert cur["free"]["units"] == 15
+    new = {"free": {"label": "Free", "units": 5, "price": "0"}, "gold": {"label": "Gold", "units": 50, "price": "Rs 999/mo", "stripe_price": "price_abc"}}
+    assert c.post("/api/admin/plans", headers=ha, data={"plans": json.dumps(new)}).status_code == 200
+    me = c.get("/api/me", headers=hb).json()
+    assert me["limit"] == 5 and set(me["plans"]) == {"free", "gold"} and "stripe_price" not in me["plans"]["gold"] and me["plans"]["gold"]["price"] == "Rs 999/mo"
+    assert c.post("/api/admin/plan", headers=ha, data={"email": "user@b.co", "plan": "gold"}).status_code == 200
+    assert c.get("/api/me", headers=hb).json()["limit"] == 50
+    for bad in ({"gold": {"units": 1}}, {"free": {"units": -3}}, {"free": {"units": "abc"}}, {"Free": {"units": 1}, "free": {"units": 1}}, [1]):
+        assert c.post("/api/admin/plans", headers=ha, data={"plans": json.dumps(bad)}).status_code == 400
+    assert c.post("/api/admin/plans", headers=ha, data={"plans": "not json"}).status_code == 400
+    assert accounts.plans()["gold"]["units"] == 50                                            # bad saves did not change anything

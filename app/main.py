@@ -113,6 +113,7 @@ ACCOUNTS_ON = os.getenv("ACCOUNTS", "0") == "1"
 ALLOW_SIGNUP = os.getenv("ALLOW_SIGNUP", "1") == "1"
 ADMIN_EMAILS = {e.strip().lower() for e in os.getenv("ADMIN_EMAILS", "").split(",") if e.strip()}
 ACC = accounts.Accounts(OUT_ROOT / "accounts.db") if ACCOUNTS_ON else None      # tests may set this
+accounts.PLANS_FILE = OUT_ROOT / "plans.json" if ACCOUNTS_ON else None
 _basic_cache = {}
 
 
@@ -246,7 +247,7 @@ def _me():
     lim = ACC.limit(u); used = ACC.used(u["id"])
     return {"email": u["email"], "plan": u["plan"], "plan_label": accounts.plans().get(u["plan"], {}).get("label", u["plan"]), "admin": bool(u["is_admin"]),
             "used": round(used, 1), "limit": lim, "remaining": None if lim is None else round(max(0.0, lim - used), 1), "month": ACC.month(),
-            "plans": {k: v for k, v in accounts.plans().items()}, "billing": bool(os.getenv("STRIPE_SECRET_KEY"))}
+            "plans": {k: {kk: vv for kk, vv in v.items() if kk != "stripe_price"} for k, v in accounts.plans().items()}, "billing": bool(os.getenv("STRIPE_SECRET_KEY"))}
 
 
 @app.get("/api/me")
@@ -284,6 +285,22 @@ def api_admin_users():
     return [{**u, "used": round(ACC.used(u["id"]), 1)} for u in ACC.users()]
 
 
+@app.get("/api/admin/plans")
+def api_admin_plans_get():
+    _admin_only()
+    return {"plans": accounts.plans(), "stripe_configured": bool(os.getenv("STRIPE_SECRET_KEY"))}
+
+
+@app.post("/api/admin/plans")
+def api_admin_plans_set(plans: str = Form(...)):
+    """Replace the plan list (ids, names, AI images per month, price text, Stripe price id). Takes effect at once for everyone."""
+    _admin_only()
+    try:
+        return {"plans": accounts.save_plans(json.loads(plans))}
+    except (ValueError, json.JSONDecodeError) as e:
+        raise HTTPException(400, str(e) if isinstance(e, ValueError) else "That is not a valid plan list.")
+
+
 @app.post("/api/admin/plan")
 def api_admin_plan(email: str = Form(...), plan: str = Form(...)):
     _admin_only()
@@ -298,7 +315,7 @@ def api_admin_plan(email: str = Form(...), plan: str = Form(...)):
 def api_checkout(plan: str = Form(...)):
     """Start a Stripe Checkout subscription. Needs STRIPE_SECRET_KEY and STRIPE_PRICE_<PLAN> (not exercised against live Stripe)."""
     import urllib.request, urllib.parse, urllib.error
-    key = os.getenv("STRIPE_SECRET_KEY", ""); price = os.getenv("STRIPE_PRICE_" + plan.upper(), "")
+    key = os.getenv("STRIPE_SECRET_KEY", ""); price = (accounts.plans().get(plan, {}).get("stripe_price") or os.getenv("STRIPE_PRICE_" + plan.upper(), ""))
     u = ACC.get(CURRENT_USER.get()) if ACC is not None and CURRENT_USER.get() else None
     if not u or not key or not price or plan not in accounts.plans() or plan == "free":
         raise HTTPException(400, "Billing is not set up for this plan.")
