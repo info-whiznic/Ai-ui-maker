@@ -52,3 +52,18 @@ Client review links are built on the GPU host's address, so customers open them 
 - Service workers need https (or localhost) and a current browser.
 - Cost and speed per image are unmeasured until it runs on a real GPU.
 - Before selling: see `LICENSES.md` and put the model use restrictions in your customer terms.
+
+## Free-credit GPU host: Modal (`modal_app.py`)
+
+Modal bills per second of GPU use and its free plan includes a monthly credit (check modal.com/pricing for the current amount). Nothing is billed while idle.
+
+1. `pip install modal && modal setup`
+2. `modal secret create facade-secrets ACCOUNTS=1 SESSION_SECRET=<long random> CORS_ORIGINS=https://<your-app>.vercel.app`
+3. `modal deploy modal_app.py` → prints the backend URL.
+4. Put that URL in `static/config.js` (`apiBase`) and deploy `static/` to Vercel (see above).
+
+Notes:
+- First request after idle is slow (container start + model load from the `facade-models` volume; the very first one also downloads the models).
+- Default GPU is L4 (`MODAL_GPU=T4` for SD1.5 only). Idle release after 300 s (`MODAL_SCALEDOWN`).
+- Kept to **one GPU container** (`MODAL_MAX_GPUS=1`) because job state lives in memory; the multi-GPU slots work inside one machine with several GPUs, not across Modal containers.
+- Written and import-checked only; not deployed from the build environment, so expect to fix small things on the first deploy.
