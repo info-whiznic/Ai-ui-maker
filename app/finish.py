@@ -348,6 +348,9 @@ def _detect_kind(M, w0, h0, kind, lab=None):
             con = {k: _opening_contrast(lab, k, kind) for k in grp}
             grp = [k for k in grp if con[k] >= 6]
             if not grp or np.mean([con[k] for k in grp]) < 14: continue
+        grp = sorted(grp, key=lambda k: k[0])
+        if any(min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]) > 0.3 * min(a[2], b[2]) for a, b in zip(grp, grp[1:])):
+            continue         # arches in a row stand side by side; boxes sitting on top of each other are stair/roof lines, not openings
         if area(grp) > area(best): best = grp
     if len(best) >= 2:         # complete the row: narrower end arches (seen at an angle) next to the group still belong to it
         mw = float(np.median([k[2] for k in best])); mh = float(np.median([k[3] for k in best])); sill = float(np.median([k[1] + k[3] for k in best]))

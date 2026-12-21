@@ -1023,7 +1023,8 @@ async def api_preserve(
                 out = finishmod.add_reflection_ground(out, 0.12, max(0.0, min(wet, 1.0))); notes.append("Wet reflective ground added below the picture.")
             job["notes"] = notes
             progress(job["total"] / len(wanted))
-            yield _maybe_up(out, upscale), 0, f"Preserved · {skymod.SKIES[k][0]} · {info['fidelity']:g}% unchanged", "preserve-exactly (no AI repaint)"
+            lay = scoring.layout_score(src, out)     # lighting changes colours on purpose, so "pixels unchanged" falls at dusk/night: say what stays put
+            yield _maybe_up(out, upscale), 0, f"Preserved · {skymod.SKIES[k][0]} · {info['fidelity']:g}% unchanged · shape kept {lay:.0f}%", "preserve-exactly (no AI repaint)"
     steps_ = pipeline.ENGINES[engine]["steps"] if engine in pipeline.ENGINES else 25
     res = _start_simple_job({"kind": "preserve", "object": "preserve", "source": f"{sid}_crop.png", "looks": ",".join(wanted)},
                             len(wanted) * ((ai_sky + ai_trees) * steps_ if (ai_sky or ai_trees) else 1), "Preserving your model", work, charged)
@@ -2058,8 +2059,7 @@ async def api_straighten(image: UploadFile = File(...), degrees: float = Form(No
     except Exception:
         raise HTTPException(400, "This file could not be read as a picture.")
     if degrees is None:
-        g = np.array(im.convert("L")); sc = 800 / max(g.shape)
-        degrees = checks.estimate_tilt(cv2.resize(g, None, fx=sc, fy=sc) if sc < 1 else g) or 0.0
+        degrees = checks.estimate_tilt_image(im) or 0.0
     degrees = max(-15.0, min(15.0, float(degrees)))
     out = io.BytesIO(); checks.straighten(im, degrees).save(out, "JPEG", quality=93)
     return Response(out.getvalue(), media_type="image/jpeg", headers={"X-Straightened-Degrees": str(round(degrees, 1))})

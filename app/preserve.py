@@ -21,7 +21,10 @@ def _arches_cached(img):
     if key not in _ARCH_CACHE:
         if len(_ARCH_CACHE) >= 4:
             _ARCH_CACHE.pop(next(iter(_ARCH_CACHE)))
-        _ARCH_CACHE[key] = finish.detect_arches(img, return_kind=True)
+        boxes, kind = finish.detect_arches(img, return_kind=True)
+        if len(boxes) < 3:          # a real arched facade has a row of 3+; one or two matches are usually stairs, roof lines or trim
+            boxes, kind = [], None
+        _ARCH_CACHE[key] = (boxes, kind)
     return _ARCH_CACHE[key]
 
 

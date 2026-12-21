@@ -96,3 +96,25 @@ Issues: (1) a style alone overrides the input's own colours and materials; set c
 - `/api/walkthrough` + "Day-to-night video" button: day, golden, dusk, night from Preserve frames, cross-faded with a slow push-in; GIF (640 px, ~10 MB for 6 s) and MP4 (full width, ~1.4 MB, needs ffmpeg: added to Dockerfile and Modal image). About 10 s on CPU. No AI, no usage charge.
 - Limitation: the building itself is only dimmed, not lit. At "night" there are no glowing windows or lamps, so it reads as a dim day facade under a night sky. Window glow / lamp light would be the next step.
 - Not tested on a real phone or in Safari (MP4 autoplay needs muted + playsinline, which is set).
+
+## Pilot, round 9 (4 models, real CPU, no GPU renders)
+Models: SketchUp screenshot (wide), apartment render, white massing sketch (700x525), the Moliya reference render. Steps run through the real API: upload check, Preserve (day/golden/dusk/night, autocrop), arch detection, day-to-night video, phone simulation (3 deg tilt + dimmed) with Straighten.
+Not covered: styled AI renders (hours on CPU), SDXL, real phones, real customers' files. Only 3 of these are building models; the 4th is a finished render.
+
+| Model | Preserve (4 looks) | Video | Result |
+|---|---|---|---|
+| SketchUp wide | 8.6 s | 1.0 s | shape kept 100 %, 3 arches glass-lit |
+| Apartment | 11.2 s | 7.5 s | shape kept 100 %, 3 arches |
+| Massing sketch | 2.1 s | 1.8 s | shape kept 100 %, no arches (correct) |
+| Moliya render | 8.8 s | 6.2 s | shape kept 100 %, 6 arches |
+
+Broke and fixed:
+1. **Massing sketch got "glass reflections on 3 arched openings"** (false arches on stairs / roof lines of the auto-cropped picture). Fixed: arches that overlap each other sideways are rejected, and Preserve only adds glass reflections when 3 or more arches are found.
+2. **"17 % / 1 % unchanged" at dusk/night looked like damage.** It is the lighting changing colours on purpose. Labels now also say "shape kept 100 %", and the PDF sheet explains the lower number.
+3. **Straighten and the upload check disagreed** (different image sizes: one found 3 deg, the other 0 deg; one had the wrong sign on a tree-heavy render). Both now use one measurement that ignores the outer 6 % of the frame. Re-checked on 4 images at -4, -2, 3 and 5 deg: within 0.4 deg.
+
+Still open:
+- Night looks like a dim day facade (no window glow or lamps).
+- Arch count on the apartment is 3, though more arches are visible; glass lighting covers only those found.
+- Tilt not found on the wide SketchUp screenshot once dimmed (building is a small part of the frame); perspective sketches (massing) give no tilt at all, which is right.
+- Massing sketch input: Preserve at "night" keeps 0.9 % of pixels because a white building is turned dark grey. It is what a night look should do, but it is a strong change.

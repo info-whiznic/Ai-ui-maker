@@ -41,7 +41,7 @@ def check_image(im):
     if frac < 0.01:
         warn.append("No sky found at the top. Preserve-exactly mode and Sky swap need a visible sky (you can still click the sky yourself in the Objects panel).")
     # phone photos: slanted verticals, a screen photographed in a dark room, too dark / burnt-out light
-    tilt = estimate_tilt(g)
+    tilt = estimate_tilt_image(im)
     facts["tilt_deg"] = tilt
     if tilt is not None and abs(tilt) >= 1.5:
         warn.append(f"The picture is tilted by about {abs(tilt):.1f} degrees (walls should be upright). Use Straighten, or hold the phone level and square to the screen.")
@@ -90,3 +90,14 @@ def straighten(im, deg):
     r = im.rotate(-deg, resample=Image.BICUBIC, expand=False, fillcolor=(0, 0, 0))
     t = np.radians(abs(deg)); c = int(np.ceil((W * np.sin(t) + H * np.sin(t)) / 2)) + 1
     return r.crop((c, c, W - c, H - c)) if c * 2 < min(W, H) // 2 else r
+
+
+def estimate_tilt_image(im):
+    """Tilt of a PIL picture, always measured on the same 900 px version so the check and Straighten agree."""
+    g = cv2.cvtColor(np.array(im.convert("RGB")), cv2.COLOR_RGB2GRAY)
+    mh, mw = int(g.shape[0] * 0.06), int(g.shape[1] * 0.06)
+    g = g[mh:-mh, mw:-mw]                 # skip the frame: rotated corners and screen bezels make fake slanted lines
+    sc = 900 / max(g.shape)
+    if sc < 1:
+        g = cv2.resize(g, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA)
+    return estimate_tilt(g)
