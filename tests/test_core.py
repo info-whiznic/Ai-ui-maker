@@ -1400,3 +1400,19 @@ def test_style_from_image_palette_and_endpoint(client, monkeypatch):
     assert client.post("/api/style_from_image_ai", files={"image": ("a.png", b"junk", "image/png")}).status_code == 400
     key = client.post("/api/styles", data={"label": d["label"], "prompt": d["prompt"]}).json()["key"]
     assert key in client.get("/api/config").json()["presets"]
+
+
+def test_apply_look_reuses_style_and_front_render_as_reference(client, render):
+    import io
+    b = io.BytesIO(); _building_img(0).rotate(0).save(b, "PNG")
+    front = render["options"][0]
+    r = client.post("/api/apply_look", data={"from_url": front["url"], "autocrop": "0"}, files={"image": ("side.png", b.getvalue(), "image/png")})
+    assert r.status_code == 200, r.text
+    j = _wait(client, r.json()["job_id"]) if "_wait" in globals() else client.get(f"/api/jobs/{r.json()['job_id']}").json()
+    for _ in range(60):
+        j = client.get(f"/api/jobs/{r.json()['job_id']}").json()
+        if j["status"] in ("done", "error"): break
+        __import__("time").sleep(0.3)
+    assert j["status"] == "done" and len(j["options"]) == 1
+    assert j["settings"]["used_reference"] is True and j["settings"]["presets"] == front["preset"] and j["options"][0]["seed"] == front["seed"]
+    assert client.post("/api/apply_look", data={"from_url": "/outputs/none.png"}, files={"image": ("s.png", b.getvalue(), "image/png")}).status_code == 404

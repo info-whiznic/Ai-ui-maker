@@ -2109,6 +2109,35 @@ async def api_detect_arches(source: str = Form(...), arch_kind: str = Form("auto
     return {"count": len(boxes), "boxes": boxes, "kind": kind, "size": list(img.size)}
 
 
+@app.post("/api/apply_look")
+async def api_apply_look(image: UploadFile = File(...), from_url: str = Form(...), ref_scale: float = Form(0.7), autocrop: int = Form(1)):
+    """Render ANOTHER view of the same building (side, rear, other angle) with the same look as a finished result: the same style, colours,
+    materials, engine and seed, plus the finished render as the reference picture so materials and tone carry over."""
+    import inspect
+    found = _find_options([from_url])
+    if not found:
+        raise HTTPException(404, "That result was not found in your history.")
+    h, o = found[0]; st = h.get("settings") or {}
+    if o.get("kind") in ("preserve", "inpaint") or st.get("kind") in ("preserve", "object"):
+        raise HTTPException(400, "Choose a finished AI render of the front view (not an edited or Preserve image).")
+    fp = OUT / Path(o["url"]).name
+    if not fp.is_file():
+        raise HTTPException(404, "The render file is missing.")
+    args = {}
+    for name, prm in inspect.signature(generate).parameters.items():
+        d = prm.default
+        args[name] = getattr(d, "default", None) if hasattr(d, "default") else d
+    ref = UploadFile(file=io.BytesIO(fp.read_bytes()), filename="front.png")
+    key = o.get("preset") or (st.get("presets") or "dusk").split(",")[0]
+    args.update(image=image, source_id="", reference=ref, use_ref=1, ref_scale=max(0.0, min(ref_scale, 1.0)), autocrop=autocrop,
+                prompt=st.get("prompt", ""), negative=st.get("negative") or NEGATIVE, presets=key, per_preset=1, tune=1,
+                combos=(o.get("combo") or st.get("combos", "").split(",")[0] or ""), modes=st.get("modes", "canny"), custom=st.get("custom", "{}") or "{}",
+                engine=st.get("engine", "sd15"), steps=int(st.get("steps") or 0), guidance=float(st.get("guidance") or 0), control_scale=float(st.get("control_scale") or 1.0),
+                seed=int(o.get("seed") if o.get("seed") is not None else st.get("seed", -1)), keep_colors=float(st.get("keep_colors") or 0),
+                glass_lock=int(st.get("glass_lock", 1)), clean=int(st.get("clean", 1)), pairs="", auto_review=0, upscale=int(bool(st.get("upscale", 1))))
+    return await generate(**args)
+
+
 @app.post("/api/style_from_image_ai")
 async def api_style_from_image_ai(image: UploadFile = File(...)):
     """Smarter draft than /api/style_from_image: also names the architectural style, materials and mood (CLIP; one-time model download)."""
