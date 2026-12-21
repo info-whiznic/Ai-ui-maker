@@ -11,6 +11,20 @@ from PIL import Image
 from . import finish, segment, shadows, sky as skymod, glass as glassmod
 
 
+_ARCH_CACHE = {}
+
+
+def _arches_cached(img):
+    """Arch detection is the slow part (seconds) and identical for every look of the same picture: remember the last few."""
+    import hashlib
+    key = (img.size, hashlib.md5(img.convert("RGB").tobytes()).hexdigest())
+    if key not in _ARCH_CACHE:
+        if len(_ARCH_CACHE) >= 4:
+            _ARCH_CACHE.pop(next(iter(_ARCH_CACHE)))
+        _ARCH_CACHE[key] = finish.detect_arches(img, return_kind=True)
+    return _ARCH_CACHE[key]
+
+
 def building_mask(img, sky_mask=None):
     """1 = building/ground area (not sky)."""
     sm = sky_mask if sky_mask is not None else segment.auto_sky(img)[0]
@@ -50,7 +64,7 @@ def preserve(img, look="day", relight=0.35, shadow=True, glass=0.3, polish=0.25,
         info["notes"].append("Sun and ground shadow added.")
     if glass > 0:
         try:
-            boxes, kind = finish.detect_arches(img, return_kind=True)
+            boxes, kind = _arches_cached(img)
         except Exception:
             boxes, kind = [], None
         if boxes:

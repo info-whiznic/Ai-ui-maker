@@ -1273,3 +1273,19 @@ def test_dark_and_screen_photo_warnings():
     assert any("dark" in w for w in checks.check_image(dark)["warnings"])
     scr = Image.new("RGB", (800, 800), (10, 10, 10)); scr.paste(Image.new("RGB", (500, 500), (230, 230, 230)), (150, 150))
     assert any("photo of a screen" in w for w in checks.check_image(scr)["warnings"])
+
+
+def test_walkthrough_makes_looping_gif(client):
+    import io
+    from PIL import Image
+    b = io.BytesIO(); _building_img().save(b, "PNG")
+    r = client.post("/api/walkthrough", files={"image": ("a.png", b.getvalue(), "image/png")},
+                    data={"looks": "day,golden,dusk,night", "seconds": "2", "width": "480"})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["looks"] == ["day", "golden", "dusk", "night"] and d["frames"] >= 16
+    g = client.get(d["gif"]); assert g.status_code == 200
+    im = Image.open(io.BytesIO(g.content)); assert im.n_frames == d["frames"] and im.size[0] == 480
+    if d["mp4"]:
+        m = client.get(d["mp4"]); assert m.status_code == 200 and len(m.content) > 1000
+    assert client.post("/api/walkthrough", data={}).status_code == 400

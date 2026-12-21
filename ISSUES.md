@@ -91,3 +91,8 @@ Issues: (1) a style alone overrides the input's own colours and materials; set c
 - Added: "Take a photo" button (phone camera, `capture=environment`), phone photos shrunk to 3000 px before upload, upload check now warns about tilt, too dark, glare/burnt-out, and photos of a screen; one-tap Straighten (`/api/straighten`, up to 15°).
 - Tested with a Pixel-7-sized browser and synthetic tilted images only. Not tested on a real phone, with real screen photos, or HEIC files (Safari normally converts to JPEG on upload; a raw HEIC would be rejected).
 - Straighten fixes tilt only, not perspective (a photo taken from below or at an angle still has converging walls): retake square-on.
+
+## Day-to-night video (round 9)
+- `/api/walkthrough` + "Day-to-night video" button: day, golden, dusk, night from Preserve frames, cross-faded with a slow push-in; GIF (640 px, ~10 MB for 6 s) and MP4 (full width, ~1.4 MB, needs ffmpeg: added to Dockerfile and Modal image). About 10 s on CPU. No AI, no usage charge.
+- Limitation: the building itself is only dimmed, not lit. At "night" there are no glowing windows or lamps, so it reads as a dim day facade under a night sky. Window glow / lamp light would be the next step.
+- Not tested on a real phone or in Safari (MP4 autoplay needs muted + playsinline, which is set).

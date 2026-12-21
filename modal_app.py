@@ -20,7 +20,7 @@ app = modal.App("facade-maker")
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("libglib2.0-0", "fonts-dejavu-core")
+    .apt_install("libglib2.0-0", "fonts-dejavu-core", "ffmpeg")
     .pip_install_from_requirements("requirements.txt")
     .env({"HF_HOME": "/data/hf", "OUTPUT_DIR": "/data/outputs", "DEFAULT_ENGINE": "sd15",
           "PYTHONUNBUFFERED": "1"})

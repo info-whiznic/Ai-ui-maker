@@ -1030,6 +1030,30 @@ async def api_preserve(
     return {"job_id": res["job_id"] if isinstance(res, dict) and "job_id" in res else res, "source_id": sid}
 
 
+@app.post("/api/walkthrough")
+def api_walkthrough(image: UploadFile = File(None), source_id: str = Form(""), looks: str = Form("day,golden,dusk,night"),
+                    relight: float = Form(0.35), seconds: float = Form(6.0), width: int = Form(960)):
+    """Short time-of-day clip from Preserve-exactly frames (no AI, no GPU, no usage charge). GIF always, MP4 when ffmpeg is installed."""
+    from . import walkthrough
+    if image is not None and image.filename:
+        sid = uuid.uuid4().hex[:10]
+        Image.open(io.BytesIO(image.file.read())).convert("RGB").save(OUT / f"{sid}_input.png")
+    elif source_id and (OUT / f"{Path(source_id).name}_input.png").exists():
+        sid = Path(source_id).name
+    else:
+        raise HTTPException(400, "Upload an input image first.")
+    src = Image.open(OUT / f"{sid}_input.png").convert("RGB")
+    wanted = [k for k in looks.split(",") if k in skymod.SKIES][:6] or ["day", "golden", "dusk"]
+    fps = 12; width = max(480, min(int(width), 1600))
+    per = max(3, min(24, round(max(2.0, min(seconds, 20.0)) * fps / (len(wanted) if len(wanted) > 1 else 1))))
+    keys = walkthrough.key_frames(src, wanted, max(0.0, min(relight, 1.0)), width)
+    frames = walkthrough.build_frames(keys, per)
+    name = f"{sid}_walk_{uuid.uuid4().hex[:5]}"
+    made = walkthrough.save(frames, OUT / name, fps)
+    return {"source_id": sid, "frames": len(frames), "seconds": round(len(frames) / fps, 1), "gif": f"/outputs/{name}.gif",
+            "mp4": f"/outputs/{name}.mp4" if ".mp4" in made else None, "looks": wanted}
+
+
 @app.post("/api/protect")
 async def api_protect(source_id: str = Form(...), kind: str = Form("exact"), mask: UploadFile = File(...), append: int = Form(1)):
     """Remember an area of your model (name plate, gate, trim colour) so every later render keeps it."""
