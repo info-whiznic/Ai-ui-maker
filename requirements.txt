@@ -7,6 +7,6 @@ opencv-python-headless>=4.9
 # --- GPU generation (not needed for MOCK=1) ---
 torch>=2.2
 diffusers>=0.30
-transformers>=4.40
+transformers>=5.27.1
 accelerate>=0.30
 safetensors
