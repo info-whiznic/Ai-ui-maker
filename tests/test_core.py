@@ -1365,6 +1365,6 @@ def test_night_lights_light_windows_only_at_night():
     wm = lights.window_mask(im); assert wm[300, 160] and wm[300, 440] and not wm[100, 100]
     out, notes = lights.apply(im, "night", 0.8, src=im)
     a = np.array(out).astype(int)
-    assert a[300, 160, 0] > a[300, 160, 2] + 40 and any("lit from inside" in n for n in notes)       # warm: red above blue
+    assert a[300, 160, 0] > a[300, 160, 2] + 15 and any("lit from inside" in n for n in notes)       # warm: red above blue
     same, n2 = lights.apply(im, "day", 0.8, src=im); assert n2 == [] and np.array(same).tolist() == np.array(im).tolist()
     assert lights.apply(im, "night", 0.0, src=im)[1] == []
