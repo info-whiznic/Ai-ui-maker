@@ -144,14 +144,14 @@ def _identify(request):
     return _authed(request), ""
 
 
-PUBLIC_PATHS = ("/api/login", "/api/signup", "/api/auth_required", "/api/health", "/config.js", "/sw.js", "/terms", "/api/billing/webhook")
+PUBLIC_PATHS = ("/i18n.js", "/api/login", "/api/signup", "/api/auth_required", "/api/health", "/config.js", "/sw.js", "/terms", "/api/billing/webhook")
 
 
 @app.middleware("http")
 async def guard(request, call_next):
     from fastapi.responses import JSONResponse, Response
     path = request.url.path
-    public = (path.startswith("/review/") or (path.startswith("/api/review/") and path != "/api/review/")
+    public = (path.startswith("/review/") or path.startswith("/lang/") or (path.startswith("/api/review/") and path != "/api/review/")
               or path in PUBLIC_PATHS or request.method == "OPTIONS" or (ACC is not None and path == "/"))
     ok, uid = _identify(request)
     CURRENT_USER.set(uid)
@@ -353,6 +353,19 @@ def config_js():
     """Same-origin default: the page talks to the server it came from. On a static host this file sets `apiBase`."""
     from fastapi.responses import Response
     return Response("window.APP_CONFIG = window.APP_CONFIG || { apiBase: \"\" };\n", media_type="application/javascript")
+
+
+@app.get("/i18n.js")
+def i18n_js():
+    return FileResponse(ROOT / "static" / "i18n.js", media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/lang/{name}")
+def lang_file(name: str):
+    f = ROOT / "static" / "lang" / Path(name).name
+    if f.suffix != ".json" or not f.is_file():
+        raise HTTPException(404, "No such language")
+    return FileResponse(f, media_type="application/json", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/sw.js")

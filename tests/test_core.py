@@ -1426,3 +1426,16 @@ def test_compare_png_and_pdf_branded(client, render):
     im = Image.open(io.BytesIO(r.content)); assert r.status_code == 200 and im.width > im.height * 0.8 and r.headers["content-type"] == "image/png"
     p = client.get("/api/compare", params={"url": u, "fmt": "pdf"}); assert p.status_code == 200 and p.content[:4] == b"%PDF"
     assert client.get("/api/compare", params={"url": "/outputs/none.png"}).status_code == 404
+    client.post("/api/brand", data={"company": "", "footer": "", "accent": ""})                 # leave the shared test folder as we found it
+
+
+def test_language_files_are_served_and_valid(client):
+    import json
+    assert client.get("/i18n.js").status_code == 200
+    d = client.get("/lang/hi.json").json(); assert d["Generate options"] and d["_name"]
+    assert client.get("/lang/xx.json").status_code == 404 and client.get("/lang/..%2fmain.py").status_code in (404, 422)
+    en_keys = [k for k in d if not k.startswith("_")]
+    assert all(isinstance(d[k], str) and d[k].strip() for k in en_keys)
+    html = open("static/index.html").read() + open("static/review.html").read()
+    missing = [k for k in ("Generate options", "Send comment", "I prefer this one", "Save branding") if k not in html]
+    assert not missing                                                         # the keys we translate still exist in the pages

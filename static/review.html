@@ -39,4 +39,5 @@ async function vote(i){const fd=new FormData();fd.append('option',i);fd.append('
 async function send(){const t=$('tx').value.trim();if(!t)return;const fd=new FormData();fd.append('name',$('nm').value||'Client');fd.append('text',t);fd.append('kind',$('chg').checked?'change':'comment');localStorage.setItem('rv_name',$('nm').value);
  const r=await fetch(`/api/review/${tok}/comment`,{method:'POST',body:fd});if(!r.ok){alert((await r.json()).detail);return}$('tx').value='';load()}
 $('nm').value=localStorage.getItem('rv_name')||'';load();
-</script></body></html>
+</script><script src="/i18n.js"></script>
+</body></html>
