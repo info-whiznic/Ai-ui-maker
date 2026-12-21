@@ -1289,3 +1289,14 @@ def test_walkthrough_makes_looping_gif(client):
     if d["mp4"]:
         m = client.get(d["mp4"]); assert m.status_code == 200 and len(m.content) > 1000
     assert client.post("/api/walkthrough", data={}).status_code == 400
+
+
+def test_grade_sky_recolours_blue_ai_sky_to_golden():
+    import numpy as np
+    from PIL import Image
+    from app import preserve
+    blue = Image.new("RGB", (200, 200), (60, 140, 220)); m = np.zeros((200, 200), bool); m[:120] = True
+    g = np.array(preserve.grade_sky(blue, m, "golden"))
+    assert g[110, 100, 0] > g[110, 100, 2]                 # near the horizon: warm (red above blue)
+    assert (g[150] == np.array(blue)[150]).all()           # outside the mask untouched
+    d = np.array(preserve.grade_sky(blue, m, "day")); assert d[10, 100, 2] > d[10, 100, 0]   # day stays blue

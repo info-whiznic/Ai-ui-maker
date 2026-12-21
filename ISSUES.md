@@ -84,7 +84,7 @@ Issues: (1) a style alone overrides the input's own colours and materials; set c
 
 ## Real AI-sky check (SketchUp input, "golden", SD1.5 inpainting, CPU, 27 steps, ~5 min)
 - Building: 100 % of pixels unchanged (pasted back). Passed.
-- Sky: came out a bright daytime blue with clouds, **not golden hour** — the prompt does not steer the colour enough. Open.
+- Sky: came out a bright daytime blue with clouds, **not golden hour** — the prompt does not steer the colour enough. **Fixed (round 9):** after the AI draws the sky it is re-coloured to the look's palette (`preserve.grade_sky`), keeping the AI's cloud shapes. Checked on the saved real result for golden, dusk, night and day; not re-run through the model.
 - Faint seam at the far right edge and clouds behind the side wall. Open.
 
 ## Mobile upload (round 9)

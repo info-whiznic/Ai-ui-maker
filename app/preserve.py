@@ -97,6 +97,33 @@ SKY_PROMPT = {
 }
 
 
+def grade_sky(img, sky_mask, look, strength=None):
+    """The inpainting model follows the look's colour only weakly (a "golden hour" prompt came back plain blue). Re-colour the sky to
+    the look's palette (top -> horizon gradient) and keep the AI's own cloud shapes as light/dark detail on top."""
+    strength = {"day": 0.35, "overcast": 0.8}.get(look, 0.92) if strength is None else strength
+    W, H = img.size
+    m = (np.array(sky_mask.resize((W, H), Image.NEAREST)) > 127) if not isinstance(sky_mask, np.ndarray) else sky_mask.astype(bool)
+    if m.sum() < 100 or strength <= 0:
+        return img
+    a = np.array(img.convert("RGB")).astype(np.float32)
+    mf = m.astype(np.float32)
+    k = max(15, (min(W, H) // 6) | 1)
+    low = np.stack([cv2.GaussianBlur(a[..., c] * mf, (0, 0), k / 3) for c in range(3)], -1)
+    wgt = cv2.GaussianBlur(mf, (0, 0), k / 3)[..., None]
+    low = low / np.maximum(wgt, 1e-3)
+    detail = a - low                                           # cloud shapes: signed light/dark around the local mean
+    _, top, hor, _, _, _, _ = skymod.SKIES[look]
+    ys = np.where(m.any(1))[0]; y0, y1 = ys.min(), ys.max()
+    t = np.clip((np.arange(H, dtype=np.float32) - y0) / max(1, y1 - y0), 0, 1)[:, None, None] ** 0.8
+    target = np.array(top, np.float32) * (1 - t) + np.array(hor, np.float32) * t
+    target = np.repeat(target, W, axis=1)
+    lum = lambda x: x @ np.array([0.299, 0.587, 0.114], np.float32)
+    # clouds keep their own brightness pattern but take the look's colour: bright cloud parts glow warm, shadows stay deep
+    graded = target + detail * 0.9
+    out = a * (1 - strength * mf[..., None]) + graded * (strength * mf[..., None])
+    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
+
+
 def ai_environment(img, look="day", sky=True, trees=False, engine="sd15", seed=7, progress=None):
     """Preserve mode with AI only OUTSIDE the building: the sky (and optionally tree rows beside the building) are redrawn
     by the inpainting model, then your original building pixels are pasted back on top so they cannot change.
@@ -112,7 +139,8 @@ def ai_environment(img, look="day", sky=True, trees=False, engine="sd15", seed=7
         m = cv2.erode(sky_m.astype(np.uint8), np.ones((5, 5), np.uint8))   # stay 2 px off the building outline
         base = pipeline.inpaint(base, Image.fromarray(m * 255), SKY_PROMPT.get(look, SKY_PROMPT["day"]) + ", seamless, no buildings, no text",
                                 "building, house, wall, text, watermark, people, frame", engine, seeds=(seed,), progress=progress, label="sky")[0]
-        notes.append(f"Sky redrawn by AI ({look}).")
+        base = grade_sky(base, m.astype(bool), look)
+        notes.append(f"Sky redrawn by AI ({look}) and colour-matched to the look.")
     elif sky:
         notes.append("No sky found at the top, so the sky was kept.")
     if trees:
