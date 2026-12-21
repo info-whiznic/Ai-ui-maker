@@ -8,10 +8,10 @@ Scoring: **2** = done and tested · **1** = partly done / works but not proven o
 |---|---|---|---|
 | A1 | Upload + pick style + generate | 2 | Simple flow, 16 styles + own styles; 13 image types run in mock, 3 real CPU renders |
 | A2 | Layout of the model preserved | 2 | ControlNet canny/depth; Layout score 87–100 on the 3 real renders |
-| A3 | Model's own colours/materials preserved | 1 | "Keep my colours" slider (colour lock) works on real render; AI still repaints textures |
+| A3 | Model's own colours/materials preserved | 2 | **Preserve my model exactly** mode keeps your pixels (no AI repaint, reports % unchanged); styled mode keeps colours with the colour-lock slider |
 | A4 | Glass/windows look right | 1 | Prompt + negatives + glass effects; real re-check pending |
 | A5 | No unwanted objects | 1 | Clean-result negatives; not guaranteed |
-| A6 | Text / name plates / fine details | 1 | Restore-from-original + real-text tool; AI itself still drops them |
+| A6 | Text / name plates / fine details | 2 | Preserve mode keeps them exactly; in styled mode the AI still drops them (Restore-from-original fixes by hand) |
 | A7 | Matches a reference render | 1 | Match-reference finishing: colour ~88 %, structure ~63; arches/gate hand-fitted for one case |
 
 ## B. Quality control and control over the result
@@ -48,13 +48,13 @@ Scoring: **2** = done and tested · **1** = partly done / works but not proven o
 | E1 | Automated tests + CI | 2 | 71 pytest tests, GitHub Actions workflow; no tests on real models |
 | E2 | Error messages, bad-input handling | 1 | Many guarded; no fuzz or load test |
 | E3 | Security review (HTTPS, auth, rate limits) | 0 | Basic password only; no rate limiting, no HTTPS setup |
-| E4 | Model licences (SD1.5 / Realistic Vision / SDXL / ControlNet) | 0 | Not reviewed for commercial use. Must be checked before selling |
+| E4 | Model licences (SD1.5 / Realistic Vision / SDXL / ControlNet) | 1 | All 13 models checked live on Hugging Face: commercial use allowed, OpenRAIL use restrictions apply (`LICENSES.md`, in-app Licences, `tools/check_licenses.py`). Still needed: customer terms of use + a lawyer's read |
 | E5 | Privacy: customer images stay on your server | 1 | True by design (no cloud calls), but no retention/delete policy |
 | E6 | Monitoring / backups | 0 | |
 | E7 | Documentation | 2 | README, ISSUES, in-app guide |
 
 ## Overall
-Items scored: 30. Points: 37 of 60 (≈ 62 %), counting E3 as 0 and C1 as 0.
+Items scored: 30. Points: 40 of 60 (≈ 67 %), counting E3 as 0 and C1 as 0.
 
 - **Ready for a demo / pilot with a few architects on a GPU machine:** yes, after one real GPU run-through.
 - **Ready to sell as a product:** no. Blockers: GPU hosting (C1/C3), model licence check (E4), accounts and security (D5, E3), real-hardware testing of SDXL / auto-tune / SketchUp scripts, and a trial with real customers' models.
