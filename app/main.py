@@ -1391,6 +1391,52 @@ def surfaces_delete(sid: str):
     return {"ok": True}
 
 
+# ---------- before / after comparison (PNG or PDF) ----------
+def _compare_page(before, after, title, br, logo, sub=""):
+    from PIL import ImageDraw, ImageFont
+    def font(sz):
+        try:
+            return ImageFont.truetype("DejaVuSans.ttf", sz)
+        except Exception:
+            return ImageFont.load_default()
+    H = 1100; top = 150; bot = 70
+    def fit(im):
+        k = H / im.height; return im.resize((max(1, round(im.width * k)), H), Image.LANCZOS)
+    a, b = fit(before.convert("RGB")), fit(after.convert("RGB"))
+    gap = 40; W = a.width + b.width + gap * 3
+    pg = Image.new("RGB", (W, top + H + bot), "white"); d = ImageDraw.Draw(pg)
+    _brand_header(pg, br, logo, font)
+    d.text((gap, 34), title[:50] or "Before / after", fill=(20, 20, 20), font=font(40))
+    if sub:
+        d.text((gap, 90), sub[:90], fill=(110, 110, 110), font=font(22))
+    pg.paste(a, (gap, top)); pg.paste(b, (gap * 2 + a.width, top))
+    for x, lab in ((gap, "Your model"), (gap * 2 + a.width, "Concept render")):
+        w = d.textlength(lab, font=font(24)); d.rectangle((x + 12, top + 12, x + 32 + w, top + 52), fill=(0, 0, 0)); d.text((x + 22, top + 16), lab, fill=(255, 255, 255), font=font(24))
+    d.text((gap, top + H + 20), br["footer"] or "AI concept for presentation. Final materials and geometry per the 3D model.", fill=(130, 130, 130), font=font(18))
+    if br["contact"]:
+        w = d.textlength(br["contact"], font=font(18)); d.text((W - gap - w, top + H + 20), br["contact"], fill=brandmod.rgb(br["accent"]), font=font(18))
+    return pg
+
+
+@app.get("/api/compare")
+def api_compare(url: str, fmt: str = "png"):
+    """Your model next to the render as one branded picture (png) or one-page PDF: easy to send or print."""
+    from fastapi.responses import Response
+    found = _find_options([url])
+    if not found:
+        raise HTTPException(404, "That result was not found in your history.")
+    h, o = found[0]
+    bf = h.get("input_url") or o.get("before") or ""
+    if not bf or not (OUT / Path(bf).name).is_file():
+        raise HTTPException(404, "There is no 'before' picture for this result.")
+    br = brandmod.load(BRANDDIR); logo = brandmod.logo_image(BRANDDIR) if br["has_logo"] else None
+    pg = _compare_page(Image.open(OUT / Path(bf).name), Image.open(OUT / Path(o["url"]).name), "Before / after", br, logo, o.get("label", ""))
+    buf = io.BytesIO()
+    if fmt == "pdf":
+        pg.save(buf, "PDF", resolution=150); return Response(buf.getvalue(), media_type="application/pdf", headers={"Content-Disposition": 'attachment; filename="before_after.pdf"'})
+    pg.save(buf, "PNG"); return Response(buf.getvalue(), media_type="image/png", headers={"Content-Disposition": 'attachment; filename="before_after.png"'})
+
+
 # ---------- client presentation sheet (PDF) ----------
 @app.get("/api/sheet/{job_id}/{index}")
 def sheet(job_id: str, index: int):

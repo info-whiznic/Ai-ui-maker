@@ -1416,3 +1416,13 @@ def test_apply_look_reuses_style_and_front_render_as_reference(client, render):
     assert j["status"] == "done" and len(j["options"]) == 1
     assert j["settings"]["used_reference"] is True and j["settings"]["presets"] == front["preset"] and j["options"][0]["seed"] == front["seed"]
     assert client.post("/api/apply_look", data={"from_url": "/outputs/none.png"}, files={"image": ("s.png", b.getvalue(), "image/png")}).status_code == 404
+
+
+def test_compare_png_and_pdf_branded(client, render):
+    client.post("/api/brand", data={"company": "Moliya", "accent": "#126e56", "footer": "Concept only."})
+    u = render["options"][0]["url"]
+    r = client.get("/api/compare", params={"url": u})
+    from PIL import Image; import io
+    im = Image.open(io.BytesIO(r.content)); assert r.status_code == 200 and im.width > im.height * 0.8 and r.headers["content-type"] == "image/png"
+    p = client.get("/api/compare", params={"url": u, "fmt": "pdf"}); assert p.status_code == 200 and p.content[:4] == b"%PDF"
+    assert client.get("/api/compare", params={"url": "/outputs/none.png"}).status_code == 404
