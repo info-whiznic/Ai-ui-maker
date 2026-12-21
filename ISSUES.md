@@ -129,3 +129,9 @@ Still open:
 - Cause: the two end arches (a smaller left one, the door arch on the right) have outlines only partly visible, so their outline match scored 0.09-0.12 against a 0.08 limit.
 - Fix: a second chance in `finish._detect_kind`: weaker matches (up to 0.15) may only complete a row of arches already found (same sill line, similar size, next to the row, not overlapping) and must differ clearly from the wall (contrast 14+).
 - Result: SketchUp input 3 of 5 -> 5 of 5; apartment input 6; massing sketch still 0. The boxes sit roughly on the openings (left box a bit short, right box covers the arch top as well as the door): good enough for glass lighting, check by eye before relying on exact edges.
+
+## Branding (round 10)
+- Added `app/brand.py`, `/api/brand` (GET/POST), `/api/brand/logo`, `/api/review/{token}/logo`, a Branding panel in the sidebar, branded review page, PDF sheet and deck cover.
+- Checked in a browser (mock mode) and by rendering the PDF pages; 3 new tests (validation, per-user separation, public review uses the owner's brand).
+- Not done: custom fonts, a branded login screen, a custom domain for review links (they use the server's address), branding the video/GIF, per-project (not per-user) branding. A very small or low-contrast logo is shown as uploaded: no automatic checks.
+- Accent colour is applied to the review page header bar, buttons and the PDF accent bar; text colour on buttons switches to white for dark accents.

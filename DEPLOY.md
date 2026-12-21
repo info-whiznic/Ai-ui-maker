@@ -67,3 +67,6 @@ Notes:
 - Default GPU is L4 (`MODAL_GPU=T4` for SD1.5 only). Idle release after 300 s (`MODAL_SCALEDOWN`).
 - Kept to **one GPU container** (`MODAL_MAX_GPUS=1`) because job state lives in memory; the multi-GPU slots work inside one machine with several GPUs, not across Modal containers.
 - Written and import-checked only; not deployed from the build environment, so expect to fix small things on the first deploy.
+
+## Branding
+Each user (or the single shared account when accounts are off) can set a company name, tagline, contact line, footer text, accent colour and logo in the sidebar ("Branding"). They appear on the client review page (public links use the owner's branding), on the PDF sheets and deck, and in the app header. Stored in `brand/brand.json` + `brand/logo.png` inside the user's output folder. Logos are shrunk to 600x300 and limited to 4 MB.

@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 import cv2
 
-from . import accounts, terms, protect as protectmod, preserve as preservemod, edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
+from . import accounts, brand as brandmod, terms, protect as protectmod, preserve as preservemod, edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
 from . import presets as presetmod
 from .presets import CLEAN_NEG, BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
@@ -1643,10 +1643,56 @@ def _rev_version(d, v):
     return vs[max(v, 0)]
 
 
+BRANDDIR = UserPath(OUT_ROOT, "brand")
+
+
+@app.get("/api/brand")
+def api_brand_get():
+    return brandmod.load(BRANDDIR)
+
+
+@app.post("/api/brand")
+async def api_brand_set(company: str = Form(""), tagline: str = Form(""), accent: str = Form(""), contact: str = Form(""), footer: str = Form(""),
+                        logo: UploadFile = File(None), remove_logo: int = Form(0)):
+    data = await logo.read() if logo is not None and logo.filename else None
+    if data and len(data) > 4 * 1024 * 1024:
+        raise HTTPException(413, "Logo is too large (max 4 MB).")
+    try:
+        return brandmod.save(BRANDDIR, {"company": company, "tagline": tagline, "accent": accent, "contact": contact, "footer": footer},
+                             data, bool(remove_logo))
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(400, "The logo could not be read as a picture (use PNG, JPG or WebP).")
+
+
+@app.get("/api/brand/logo")
+def api_brand_logo():
+    f = BRANDDIR / "logo.png"
+    if not f.is_file():
+        raise HTTPException(404, "No logo")
+    return FileResponse(f, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/review/{token}/logo")
+def review_logo(token: str):
+    _rev_read(token)                         # also switches to the owner's folder for this public request
+    f = BRANDDIR / "logo.png"
+    if not f.is_file():
+        raise HTTPException(404, "No logo")
+    return FileResponse(f, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/review/{token}")
 def review_page(token: str):
     _rev_read(token)
     return FileResponse(ROOT / "static" / "review.html")
+
+
+def _public_brand(token):
+    b = brandmod.load(BRANDDIR)
+    return {"company": b["company"], "tagline": b["tagline"], "accent": b["accent"], "contact": b["contact"], "footer": b["footer"],
+            "logo_url": f"/api/review/{token}/logo" if b["has_logo"] else ""}
 
 
 @app.get("/api/review/{token}")
@@ -1657,7 +1703,7 @@ def review_data(token: str, v: int = -1):
     ver = _rev_version(d, cur)
     return {"title": d["title"], "intro": d["intro"], "has_input": bool(d["input"]), "version": cur, "versions": nv + 1, "note": ver.get("note", ""),
             "options": [{"label": o["label"], "url": f"/api/review/{token}/image/{i}?v={cur}"} for i, o in enumerate(ver["options"])],
-            "comments": d["comments"][-100:], "votes": d["votes"]}
+            "comments": d["comments"][-100:], "votes": d["votes"], "brand": _public_brand(token)}
 
 
 @app.get("/api/review/{token}/image/{i}")
@@ -1789,9 +1835,26 @@ def _find_options(urls):
     return found
 
 
+def _brand_header(pg, br, logo, fnt):
+    """Accent bar across the top, the logo at the top right and the company name under the title area."""
+    from PIL import ImageDraw
+    d = ImageDraw.Draw(pg); W = pg.width
+    d.rectangle((0, 0, W, 14), fill=brandmod.rgb(br["accent"]))
+    if logo is not None:
+        lg = logo.copy(); lg.thumbnail((360, 110), Image.LANCZOS)
+        pg.paste(lg, (W - 60 - lg.width, 34), lg)
+    if br["company"]:
+        w = d.textlength(br["company"], font=fnt(22))
+        if logo is None:
+            d.text((W - 60 - w, 44), br["company"], fill=brandmod.rgb(br["accent"]), font=fnt(22))
+        else:
+            d.text((W - 60 - w, 34 + min(110, logo.height) + 8), br["company"], fill=(90, 90, 90), font=fnt(20))
+
+
 def _sheet_page(h, o):
     from PIL import ImageDraw, ImageFont
     W, H = 1754, 1240
+    br = brandmod.load(BRANDDIR); logo = brandmod.logo_image(BRANDDIR) if br["has_logo"] else None
     pg = Image.new("RGB", (W, H), "white"); d = ImageDraw.Draw(pg)
     def font(sz):
         for f in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"):
@@ -1834,7 +1897,10 @@ def _sheet_page(h, o):
     y += 10; d.text((x0, y), "What was changed", fill=(90, 90, 90), font=font(20)); y += 30
     for t in what_changed(o)[:6]:
         para(t, "- ")
-    d.text((60, H - 50), "AI concept for presentation. Final materials and geometry per the 3D model.", fill=(130, 130, 130), font=font(18))
+    _brand_header(pg, br, logo, font)
+    d.text((60, H - 50 if not br["contact"] else H - 76), br["footer"] or "AI concept for presentation. Final materials and geometry per the 3D model.", fill=(130, 130, 130), font=font(18))
+    if br["contact"]:
+        d.text((60, H - 46), br["contact"], fill=brandmod.rgb(br["accent"]), font=font(18))
     return pg
 
 
@@ -1846,8 +1912,18 @@ def _deck_pages(pairs, title):
             return ImageFont.truetype("DejaVuSans.ttf", sz)
         except Exception:
             return ImageFont.load_default()
+    br = brandmod.load(BRANDDIR); logo = brandmod.logo_image(BRANDDIR) if br["has_logo"] else None; acc = brandmod.rgb(br["accent"])
     cover = Image.new("RGB", (W, H), (24, 26, 31)); d = ImageDraw.Draw(cover)
-    d.text((100, 480), title[:60], fill=(240, 240, 240), font=font(72)); d.text((100, 590), f"{len(pairs)} concept option(s)", fill=(224, 164, 88), font=font(32))
+    d.rectangle((0, 0, W, 14), fill=acc)
+    d.text((100, 480), title[:60], fill=(240, 240, 240), font=font(72)); d.text((100, 590), f"{len(pairs)} concept option(s)", fill=brandmod.on_dark(acc), font=font(32))
+    if logo is not None:
+        lg = logo.copy(); lg.thumbnail((420, 160), Image.LANCZOS); cover.paste(lg, (100, 100), lg)
+    if br["company"]:
+        d.text((100, 700), br["company"], fill=(240, 240, 240), font=font(36))
+    if br["tagline"]:
+        d.text((100, 752), br["tagline"][:90], fill=(170, 175, 185), font=font(26))
+    if br["contact"]:
+        d.text((100, H - 90), br["contact"], fill=brandmod.on_dark(acc), font=font(24))
     first = Image.open(OUT / Path(pairs[0][1]["url"]).name).convert("RGB"); first.thumbnail((620, 700)); cover.paste(first, (W - first.width - 100, (H - first.height) // 2))
     pages = [cover] + [_sheet_page(h, o) for h, o in pairs]
     summ = Image.new("RGB", (W, H), "white"); d = ImageDraw.Draw(summ); d.text((60, 40), "Summary", fill=(20, 20, 20), font=font(44))

@@ -1312,3 +1312,45 @@ def test_suggest_parts_endpoint_uses_detector(client, monkeypatch):
     d = client.post("/api/suggest_parts", data={"source_id": sid}).json()
     assert [p["kind"] for p in d["parts"]] == ["gate", "plate"] and abs(d["parts"][0]["rel"][0] - 100 / 900) < 1e-6
     assert client.post("/api/suggest_parts", data={"source_id": "nope"}).status_code == 400
+
+
+def test_branding_saved_validated_and_used_on_review_and_pdf(client, render):
+    import io, json
+    from PIL import Image
+    assert client.get("/api/brand").json()["company"] == "" and client.get("/api/brand/logo").status_code == 404
+    logo = io.BytesIO(); Image.new("RGBA", (900, 400), (200, 30, 30, 255)).save(logo, "PNG")
+    r = client.post("/api/brand", data={"company": "  Moliya Designs  ", "tagline": "Elevations that sell", "accent": "#12AB34", "contact": "+91 99999 00000\nmoliya.example",
+                                        "footer": "Concept only."}, files={"logo": ("l.png", logo.getvalue(), "image/png")})
+    b = r.json(); assert r.status_code == 200 and b["company"] == "Moliya Designs" and b["accent"] == "#12ab34" and b["has_logo"] and "\n" not in b["contact"]
+    lg = Image.open(io.BytesIO(client.get("/api/brand/logo").content)); assert lg.size[0] <= 600 and lg.size[1] <= 300          # shrunk
+    bad = client.post("/api/brand", data={"company": "x" * 500, "accent": "red; background:url(x)"}).json()
+    assert len(bad["company"]) == 60 and bad["accent"] == "#e0a458" and bad["has_logo"]                                         # bad colour -> default, logo kept
+    assert client.post("/api/brand", data={}, files={"logo": ("l.png", b"not a picture", "image/png")}).status_code == 400
+    client.post("/api/brand", data={"company": "Moliya Designs", "accent": "#12ab34", "footer": "Concept only.", "contact": "moliya.example"})
+    src = render["options"][0]["url"]
+    tok = client.post("/api/review/", data={"options": json.dumps([{"url": src, "label": "A"}]), "title": "R"}).json()["token"]
+    pb = client.get(f"/api/review/{tok}").json()["brand"]
+    assert pb["company"] == "Moliya Designs" and pb["accent"] == "#12ab34" and pb["logo_url"] == f"/api/review/{tok}/logo"
+    assert client.get(pb["logo_url"]).status_code == 200
+    urls = json.dumps([o["url"] for o in render["options"]])
+    pdf = client.post("/api/deck", data={"urls": urls, "title": "Moliya"}); assert pdf.status_code == 200 and pdf.content[:4] == b"%PDF"
+    assert client.post("/api/brand", data={"remove_logo": 1}).json()["has_logo"] is False
+
+
+def test_branding_is_per_user_and_public_review_uses_owner_brand(monkeypatch, tmp_path):
+    c, main = _accounts_client(monkeypatch, tmp_path)
+    ha, hb = _signup(c, "a@b.co"), _signup(c, "b@b.co")
+    c.post("/api/brand", headers=ha, data={"company": "Alpha Studio", "accent": "#ff0000"})
+    assert c.get("/api/brand", headers=ha).json()["company"] == "Alpha Studio" and c.get("/api/brand", headers=hb).json()["company"] == ""
+    r = c.post("/api/generate", headers=ha, files={"image": ("a.png", _png(_building_img()), "image/png")}, data={"presets": "dusk", "autocrop": "0", "upscale": "0"})
+    j = _wait_h(c, r.json()["job_id"], ha); url = j["options"][0]["url"]
+    tok = c.post("/api/review/", headers=ha, data={"title": "t", "options": __import__("json").dumps([{"url": url, "label": "x"}])}).json()["token"]
+    assert c.get(f"/api/review/{tok}").json()["brand"]["company"] == "Alpha Studio"            # no login needed, owner's brand
+    c.cookies.clear()
+    assert c.get("/api/brand").status_code == 401                                              # editing needs sign-in
+
+
+def test_on_dark_lifts_dark_accents_only():
+    from app import brand
+    assert brand.on_dark((224, 164, 88)) == (224, 164, 88)
+    assert sum(brand.on_dark((18, 110, 86))) > sum((18, 110, 86)) + 200

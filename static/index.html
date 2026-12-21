@@ -99,6 +99,16 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 <h1>AI Facade Render Maker <button class="sec" type="button" onclick="tourStart()" style="font-size:12px;vertical-align:middle">? Guide</button> <button class="sec" type="button" onclick="showLicences()" style="font-size:12px;vertical-align:middle" title="Licences of every model this app uses, and what they allow">Licences</button> <span id="mock" class="badge" hidden>MOCK</span></h1>
 <label style="margin:0 0 8px;text-transform:none;font-size:13px;color:#e8e8ea"><input type="checkbox" id="advtog" style="width:auto" onchange="setAdv(this.checked)"> Show advanced controls</label>
 <div id="setupbar" class="adv"><select id="setups" onchange="loadSetup()"><option value="">Saved setups…</option></select><button class="sec" onclick="saveSetup()">Save</button><button class="sec" onclick="delSetup()">Delete</button><button class="sec" onclick="exportPack()" title="Download all saved setups as a file to share or back up">Export</button><button class="sec" onclick="$('packfile').click()">Import</button><input type=file id="packfile" accept=".json" hidden onchange="importPack_(this.files[0]);this.value=''"></div>
+<details id="brandbox"><summary>Branding: your logo, name &amp; colours</summary>
+<div style="font-size:12px;color:#9aa0ac;margin:6px 0">Shown on the client review page and on PDF sheets. Leave empty to keep the plain look.</div>
+<label>Company name</label><input type="text" id="br_company" maxlength="60" placeholder="e.g. Moliya Designs">
+<label>Tagline</label><input type="text" id="br_tagline" maxlength="120" placeholder="e.g. Elevations that sell">
+<label>Contact line</label><input type="text" id="br_contact" maxlength="200" placeholder="phone · email · website">
+<label>Footer text (replaces the default AI disclaimer)</label><input type="text" id="br_footer" maxlength="200" placeholder="e.g. Concept only. Final drawings follow approval.">
+<div class="row" style="margin-top:8px"><div><label>Accent colour</label><input type="color" id="br_accent" value="#e0a458" style="width:100%;height:36px;padding:0;border:0;background:none"></div><div><label>Logo (PNG with transparent background is best)</label><input type="file" id="br_logo" accept="image/*"></div></div>
+<img id="br_prev" style="max-height:60px;max-width:100%;margin-top:8px;display:none;background:#fff;border-radius:6px;padding:4px">
+<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="sec" type="button" onclick="brandSave()">Save branding</button><button class="sec" type="button" onclick="brandSave(true)" id="br_rm" hidden>Remove logo</button></div><div id="br_note" style="font-size:12px;margin-top:4px"></div>
+</details>
 <label>1 · Input (3D model screenshot)</label><input type="file" id="file" accept="image/*"><div class="phoneonly" style="display:none;gap:6px;margin-top:6px"><button class="sec" type="button" onclick="$('camfile').click()" style="margin:0">&#128247; Take a photo</button><span style="font-size:11px;color:#9aa0ac;align-self:center">Of a screen or a printed drawing: hold the phone level, fill the frame, avoid glare.</span></div><input type="file" id="camfile" accept="image/*" capture="environment" hidden onchange="takeFile(this.files[0]);this.value=''"><div id="upchk" style="font-size:12px;margin-top:4px"></div><div style="font-size:11px;color:#9aa0ac;margin-top:4px">Tip: drop or paste (Ctrl+V) an image anywhere. Using SketchUp? <a href="/api/sketchup_script" download style="color:#e0a458">export script</a> · <a href="/api/sketchup_script?which=idpass" download style="color:#e0a458">ID-pass script</a> (exact material selection).</div>
 <label>2 · Your changes (prompt)</label>
 <textarea id="prompt" placeholder="e.g. beige plaster, wooden soffit ceiling, hanging swing on terrace, name plate 'Moliya Family'"></textarea>
@@ -442,6 +452,17 @@ async function suggestParts(){if(!sourceId)return alert('Generate or Preserve on
   for(const p of d.parts){const [rx,ry,rw,rh]=p.rel;x.fillRect(rx*opaint.width,ry*opaint.height,rw*opaint.width,rh*opaint.height)}
   oredraw();n.innerHTML='Painted: '+d.parts.map(p=>p.kind==='gate'?'gate':'name plate').join(' and ')+'. Check it, erase extra bits, then press <b>Protect</b>.'}
  catch(e){n.textContent='Suggest failed: '+e.message}b.disabled=false}
+/* Branding: logo, name, colour. Applied to the review page and PDFs on the server; here it only edits and shows them. */
+async function brandLoad(){try{const r=await fetch('/api/brand');if(!r.ok)return;const b=await r.json();
+ for(const k of ['company','tagline','contact','footer'])$('br_'+k).value=b[k]||'';$('br_accent').value=b.accent||'#e0a458';
+ const pv=$('br_prev');if(b.has_logo){pv.src='/api/brand/logo?t='+Date.now();pv.style.display='block'}else pv.style.display='none';$('br_rm').hidden=!b.has_logo;brandHeader(b)}catch(e){}}
+function brandHeader(b){const h=document.querySelector('aside h1');if(!h)return;let t=document.getElementById('brandhd');if(!t){t=document.createElement('div');t.id='brandhd';t.style.cssText='display:flex;align-items:center;gap:8px;margin:0 0 10px;font-size:14px';h.parentNode.insertBefore(t,h)}
+ t.style.borderLeft='4px solid '+(b.accent||'#e0a458');t.style.paddingLeft='8px';t.innerHTML=(b.has_logo?'<img src="/api/brand/logo?t='+Date.now()+'" style="max-height:32px;max-width:120px;background:#fff;border-radius:4px;padding:2px">':'')+(b.company?'<b>'+escH(b.company)+'</b>':'');t.style.display=(b.has_logo||b.company)?'flex':'none'}
+async function brandSave(removeLogo){const fd=new FormData();for(const k of ['company','tagline','contact','footer','accent'])fd.append(k,$('br_'+k).value);
+ const f=$('br_logo').files[0];if(f&&!removeLogo)fd.append('logo',f);if(removeLogo)fd.append('remove_logo',1);
+ const r=await fetch('/api/brand',{method:'POST',body:fd});let d={};try{d=await r.json()}catch(e){}$('br_note').style.color=r.ok?'#4cd964':'#ff7b7b';
+ $('br_note').textContent=r.ok?'Saved. New review links and PDFs use it.':(d.detail||'Could not save');if(r.ok){$('br_logo').value='';brandLoad()}}
+(window.APP_READY||Promise.resolve()).then(brandLoad);
 async function protectArea(kind){if(!sourceId)return alert('Generate once first, so the app knows your model.');if(!hasPaint()){alert('Paint the area first (name plate, gate, trim...).');return}
  const fd=new FormData();fd.append('source_id',sourceId);fd.append('kind',kind);fd.append('mask',await paintBlob(),'mask.png');
  const r=await fetch('/api/protect',{method:'POST',body:fd});const d=await r.json();$('status').textContent=r.ok?(kind==='exact'?'Saved: this area is put back from your model in every new render.':'Saved: this area keeps your model\'s colours in every new render.'):(d.detail||'Could not save')}
