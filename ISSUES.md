@@ -86,3 +86,8 @@ Issues: (1) a style alone overrides the input's own colours and materials; set c
 - Building: 100 % of pixels unchanged (pasted back). Passed.
 - Sky: came out a bright daytime blue with clouds, **not golden hour** — the prompt does not steer the colour enough. Open.
 - Faint seam at the far right edge and clouds behind the side wall. Open.
+
+## Mobile upload (round 9)
+- Added: "Take a photo" button (phone camera, `capture=environment`), phone photos shrunk to 3000 px before upload, upload check now warns about tilt, too dark, glare/burnt-out, and photos of a screen; one-tap Straighten (`/api/straighten`, up to 15°).
+- Tested with a Pixel-7-sized browser and synthetic tilted images only. Not tested on a real phone, with real screen photos, or HEIC files (Safari normally converts to JPEG on upload; a raw HEIC would be rejected).
+- Straighten fixes tilt only, not perspective (a photo taken from below or at an angle still has converging walls): retake square-on.

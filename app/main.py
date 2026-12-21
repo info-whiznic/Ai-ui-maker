@@ -4,7 +4,8 @@ from fastapi import FastAPI, File, Form, Request, UploadFile, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
+import cv2
 
 from . import accounts, terms, protect as protectmod, preserve as preservemod, edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
 from . import presets as presetmod
@@ -251,9 +252,7 @@ def _me():
 @app.get("/api/me")
 def api_me():
     m = _me()
-    if m is None:
-        raise HTTPException(404, "Not using accounts")
-    return m
+    return m if m is not None else {"accounts": False}
 
 
 def _charge(units, what="render"):
@@ -2023,6 +2022,23 @@ async def api_check_image(image: UploadFile = File(...)):
         return checks.check_image(Image.open(io.BytesIO(await image.read())))
     except Exception:
         raise HTTPException(400, "This file could not be read as a picture.")
+
+
+@app.post("/api/straighten")
+async def api_straighten(image: UploadFile = File(...), degrees: float = Form(None)):
+    """Level a tilted phone photo. Without `degrees` the tilt is measured automatically."""
+    from . import checks
+    from fastapi.responses import Response
+    try:
+        im = ImageOps.exif_transpose(Image.open(io.BytesIO(await image.read()))).convert("RGB")
+    except Exception:
+        raise HTTPException(400, "This file could not be read as a picture.")
+    if degrees is None:
+        g = np.array(im.convert("L")); sc = 800 / max(g.shape)
+        degrees = checks.estimate_tilt(cv2.resize(g, None, fx=sc, fy=sc) if sc < 1 else g) or 0.0
+    degrees = max(-15.0, min(15.0, float(degrees)))
+    out = io.BytesIO(); checks.straighten(im, degrees).save(out, "JPEG", quality=93)
+    return Response(out.getvalue(), media_type="image/jpeg", headers={"X-Straightened-Degrees": str(round(degrees, 1))})
 
 
 @app.delete("/api/styles/{key}")

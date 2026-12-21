@@ -1239,3 +1239,37 @@ def test_gpu_slots_run_jobs_in_parallel(monkeypatch):
     assert peak[0] == 2 and set(seen) == {0, 1}
     monkeypatch.delenv("MOCK_SLOTS"); pipeline.reset_slots()
     assert pipeline.current_dev() is None
+
+
+def _building_img(rot=0.0):
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (900, 1100), (150, 190, 230)); d = ImageDraw.Draw(im)
+    for i in range(5):
+        d.rectangle([150 + i * 130, 200, 250 + i * 130, 950], fill=(200, 170, 140), outline=(30, 30, 30), width=3)
+    d.rectangle([120, 150, 800, 980], outline=(20, 20, 20), width=4)
+    return im.rotate(rot, resample=Image.BICUBIC, fillcolor=(150, 190, 230)) if rot else im
+
+
+def test_tilt_detected_and_straightened(client):
+    import io, numpy as np
+    from app import checks
+    straight = checks.check_image(_building_img())["facts"]["tilt_deg"]
+    tilted = checks.check_image(_building_img(4.0))
+    assert abs(straight or 0) < 1.0
+    assert abs(abs(tilted["facts"]["tilt_deg"]) - 4.0) < 1.2
+    assert any("tilted" in w for w in tilted["warnings"])
+    b = io.BytesIO(); _building_img(4.0).save(b, "PNG")
+    r = client.post("/api/straighten", files={"image": ("a.png", b.getvalue(), "image/png")})
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    from PIL import Image
+    after = checks.check_image(Image.open(io.BytesIO(r.content)))["facts"]["tilt_deg"]
+    assert abs(after or 0) < 1.2
+
+
+def test_dark_and_screen_photo_warnings():
+    from PIL import Image
+    from app import checks
+    dark = Image.new("RGB", (800, 800), (20, 20, 20))
+    assert any("dark" in w for w in checks.check_image(dark)["warnings"])
+    scr = Image.new("RGB", (800, 800), (10, 10, 10)); scr.paste(Image.new("RGB", (500, 500), (230, 230, 230)), (150, 150))
+    assert any("photo of a screen" in w for w in checks.check_image(scr)["warnings"])
