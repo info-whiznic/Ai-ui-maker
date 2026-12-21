@@ -2109,6 +2109,20 @@ async def api_detect_arches(source: str = Form(...), arch_kind: str = Form("auto
     return {"count": len(boxes), "boxes": boxes, "kind": kind, "size": list(img.size)}
 
 
+@app.post("/api/style_from_image_ai")
+async def api_style_from_image_ai(image: UploadFile = File(...)):
+    """Smarter draft than /api/style_from_image: also names the architectural style, materials and mood (CLIP; one-time model download)."""
+    from . import stylefrom
+    try:
+        im = Image.open(io.BytesIO(await image.read())).convert("RGB")
+    except Exception:
+        raise HTTPException(400, "This file could not be read as a picture.")
+    try:
+        return stylefrom.describe(im)
+    except Exception as e:
+        raise HTTPException(503, f"Could not load the analysis model ({str(e)[:120]}). It needs internet once to download.")
+
+
 @app.post("/api/styles")
 def api_add_style(label: str = Form(...), prompt: str = Form(...), negative: str = Form(""), replace_base: int = Form(1), client: str = Form("")):
     """Save your own style (name + description) so it shows up next to the built-in ones."""

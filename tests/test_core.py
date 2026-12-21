@@ -1384,3 +1384,19 @@ def test_strictness_changes_detection_and_is_passed_through(client, monkeypatch)
     monkeypatch.setattr(parts, "suggest", lambda im, strict=0.5: (got.update(s=strict) or []))
     client.post("/api/suggest_parts", data={"source_id": sid, "strict": "2"}); assert got["s"] == 1.0                 # clamped
     assert parts.MIN_SCORE + 0.3 * (0.9 - 0.5) > parts.MIN_SCORE
+
+
+def test_style_from_image_palette_and_endpoint(client, monkeypatch):
+    import io
+    from PIL import Image
+    from app import stylefrom
+    im = Image.new("RGB", (400, 500), (150, 190, 230)); im.paste(Image.new("RGB", (240, 380), (200, 150, 100)), (80, 60))
+    pal = stylefrom.palette(im)
+    assert pal and pal[0]["name"] in ("tan", "sand", "beige", "orange") and pal[0]["hex"].startswith("#")
+    monkeypatch.setattr(stylefrom, "describe", lambda i: {"label": "Modern Minimalist", "prompt": "modern minimalist facade, timber", "palette": [], "tags": {}})
+    b = io.BytesIO(); im.save(b, "PNG")
+    d = client.post("/api/style_from_image_ai", files={"image": ("a.png", b.getvalue(), "image/png")}).json()
+    assert d["label"] == "Modern Minimalist"
+    assert client.post("/api/style_from_image_ai", files={"image": ("a.png", b"junk", "image/png")}).status_code == 400
+    key = client.post("/api/styles", data={"label": d["label"], "prompt": d["prompt"]}).json()["key"]
+    assert key in client.get("/api/config").json()["presets"]
