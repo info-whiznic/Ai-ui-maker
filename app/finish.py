@@ -349,6 +349,14 @@ def _detect_kind(M, w0, h0, kind, lab=None):
             grp = [k for k in grp if con[k] >= 6]
             if not grp or np.mean([con[k] for k in grp]) < 14: continue
         if area(grp) > area(best): best = grp
+    if len(best) >= 2:         # complete the row: narrower end arches (seen at an angle) next to the group still belong to it
+        mw = float(np.median([k[2] for k in best])); mh = float(np.median([k[3] for k in best])); sill = float(np.median([k[1] + k[3] for k in best]))
+        for k in keep:
+            if k in best: continue
+            gap = min(max(k[0] - (b[0] + b[2]), b[0] - (k[0] + k[2])) for b in best)
+            if (abs((k[1] + k[3]) - sill) <= 0.06 * h0 and 0.45 <= k[2] / mw <= 1.5 and 0.5 <= k[3] / mh <= 1.6
+                    and -0.1 * mw <= gap <= 1.3 * mw and (lab is None or _opening_contrast(lab, k, kind) >= 9)):
+                best = best + [k]; scores.setdefault(k, 0.1)
     return sorted(best, key=lambda k: k[0]), (float(np.mean([scores[k] for k in best])) if best else 1.0)
 
 

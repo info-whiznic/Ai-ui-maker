@@ -169,3 +169,8 @@ In the Texture mode: pick a material (31 now) or upload a photo, then change its
 - **Undo edit** button and Ctrl+Z; **Compare** button on any two results (side by side + slider).
 - **Style icons** on every style chip (hover for the prompt) and **Fill from a picture**: measures colours, sky, greenery, light, symmetry and line direction of a building photo and writes a style description you can edit.
 - **Phones:** single-column layout, larger touch targets.
+
+
+## Deploying with Vercel + a GPU host
+The page can be hosted on Vercel while renders run on a GPU server. Step-by-step and settings: [DEPLOY.md](DEPLOY.md).
+Licences of the models: [LICENSES.md](LICENSES.md).
