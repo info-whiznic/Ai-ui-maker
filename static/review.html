@@ -5,24 +5,30 @@
 *{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:#14161a;color:#e8e8ea;padding:18px;max-width:1100px;margin:auto}
 h1{font-size:22px;margin:6px 0}p.intro{color:#9aa0ac;margin:0 0 16px;white-space:pre-wrap}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
-figure{margin:0;background:#1c1f25;border:1px solid #2b2f38;border-radius:12px;overflow:hidden}figure.pick{border-color:#e0a458}
+figure{margin:0;background:#1c1f25;border:1px solid #2b2f38;border-radius:12px;overflow:hidden}figure.pick{border-color:var(--acc,#e0a458)}
 figure img{width:100%;display:block;cursor:zoom-in}figcaption{padding:10px;display:flex;flex-direction:column;gap:8px;font-size:14px}
-button{background:#e0a458;color:#1a1204;border:0;border-radius:8px;padding:8px 12px;font-weight:600;cursor:pointer}button.sec{background:#2b2f38;color:#e8e8ea;font-weight:500}
+button{background:var(--acc,#e0a458);color:var(--accfg,#1a1204);border:0;border-radius:8px;padding:8px 12px;font-weight:600;cursor:pointer}button.sec{background:#2b2f38;color:#e8e8ea;font-weight:500}
 input,textarea{width:100%;background:#12141a;color:inherit;border:1px solid #333845;border-radius:8px;padding:8px;font:inherit}
 .cm{background:#1c1f25;border-radius:8px;padding:8px 10px;margin:6px 0;font-size:14px}.cm small{color:#9aa0ac}
 #ov{position:fixed;inset:0;background:#000d;display:none;align-items:center;justify-content:center;padding:14px}#ov.on{display:flex}#ov img{max-width:100%;max-height:100%;border-radius:8px}
 .ba{position:relative}.ba img.t{position:absolute;inset:0;clip-path:inset(0 50% 0 0)}
 </style></head><body>
+<div id="brandbar" style="display:none;align-items:center;gap:12px;margin:0 0 10px;padding:0 0 10px;border-bottom:3px solid var(--acc,#e0a458)"><img id="blogo" style="max-height:56px;max-width:200px;display:none"><div><b id="bname" style="font-size:18px"></b><div id="btag" style="color:#9aa0ac;font-size:13px"></div></div></div>
 <h1 id="t"></h1><div id="ver" style="margin:0 0 8px"></div><p class="intro" id="i"></p>
 <div class="grid" id="g"></div>
 <h2 style="font-size:16px;margin-top:26px">Comments</h2><div id="cms"></div>
 <div style="display:grid;gap:8px;max-width:520px;margin-top:10px"><input id="nm" placeholder="Your name" maxlength="40"><textarea id="tx" rows="3" maxlength="500" placeholder="Your feedback (mention the option number if it is about one design)"></textarea><label style="font-size:13px;color:#9aa0ac"><input type="checkbox" id="chg" style="width:auto"> This is a change request (the designer will see it flagged)</label><button onclick="send()">Send comment</button></div>
+<div id="bfoot" style="margin:30px 0 10px;padding-top:10px;border-top:1px solid #2b2f38;font-size:13px;color:#9aa0ac;display:none"></div>
 <div id="ov" onclick="this.classList.remove('on')"><img id="ovi"></div>
 <script>
 const tok=location.pathname.split('/').pop(),$=i=>document.getElementById(i);let D=null,V=-1;
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
-async function load(){D=await (await fetch('/api/review/'+tok+'?v='+V)).json();$('t').textContent=D.title;$('i').textContent=(D.note?'Update: '+D.note+'\n\n':'')+D.intro;
- $('ver').innerHTML=D.versions>1?'Version: '+Array.from({length:D.versions},(_,k)=>`<button class="sec" style="${k==D.version?'outline:2px solid #e0a458':''}" onclick="V=${k};load()">${k+1}${k==D.versions-1?' (latest)':''}</button>`).join(' '):'';document.title=D.title;
+function brand(b){if(!b)return;const a=/^#[0-9a-f]{6}$/i.test(b.accent)?b.accent:'#e0a458';document.documentElement.style.setProperty('--acc',a);{const n=parseInt(a.slice(1),16),l=(0.299*(n>>16)+0.587*((n>>8)&255)+0.114*(n&255));document.documentElement.style.setProperty('--accfg',l>150?'#1a1204':'#ffffff')}
+ if(b.company||b.logo_url||b.tagline){$('brandbar').style.display='flex';$('bname').textContent=b.company||'';$('btag').textContent=b.tagline||'';if(b.logo_url){$('blogo').src=b.logo_url;$('blogo').style.display='block'}}
+ if(b.footer||b.contact){$('bfoot').style.display='block';$('bfoot').textContent=[b.footer,b.contact].filter(Boolean).join('  ·  ')}
+ if(b.company)document.title=b.company+' · '+document.title}
+async function load(){D=await (await fetch('/api/review/'+tok+'?v='+V)).json();brand(D.brand);$('t').textContent=D.title;$('i').textContent=(D.note?'Update: '+D.note+'\n\n':'')+D.intro;
+ $('ver').innerHTML=D.versions>1?'Version: '+Array.from({length:D.versions},(_,k)=>`<button class="sec" style="${k==D.version?'outline:2px solid var(--acc,#e0a458)':''}" onclick="V=${k};load()">${k+1}${k==D.versions-1?' (latest)':''}</button>`).join(' '):'';document.title=D.title;
  const votes=Object.values(D.votes);const me=localStorage.getItem('rv_'+tok);
  $('g').innerHTML=D.options.map((o,i)=>`<figure class="${me==i?'pick':''}"><img src="${o.url}" onclick="big('${o.url}')"><figcaption><b>Option ${i+1}${o.label?' · '+esc(o.label):''}</b>
   <div style="display:flex;gap:8px;align-items:center"><button onclick="vote(${i})">${me==i?'✓ Your pick':'I prefer this one'}</button><span style="color:#9aa0ac">${votes.filter(v=>v==i).length} vote(s)</span>${D.has_input?`<button class="sec" onclick="cmp(${i})">Before / after</button>`:''}</div></figcaption></figure>`).join('');
@@ -33,4 +39,5 @@ async function vote(i){const fd=new FormData();fd.append('option',i);fd.append('
 async function send(){const t=$('tx').value.trim();if(!t)return;const fd=new FormData();fd.append('name',$('nm').value||'Client');fd.append('text',t);fd.append('kind',$('chg').checked?'change':'comment');localStorage.setItem('rv_name',$('nm').value);
  const r=await fetch(`/api/review/${tok}/comment`,{method:'POST',body:fd});if(!r.ok){alert((await r.json()).detail);return}$('tx').value='';load()}
 $('nm').value=localStorage.getItem('rv_name')||'';load();
-</script></body></html>
+</script><script src="/i18n.js"></script>
+</body></html>

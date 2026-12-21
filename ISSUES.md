@@ -129,3 +129,18 @@ Still open:
 - Cause: the two end arches (a smaller left one, the door arch on the right) have outlines only partly visible, so their outline match scored 0.09-0.12 against a 0.08 limit.
 - Fix: a second chance in `finish._detect_kind`: weaker matches (up to 0.15) may only complete a row of arches already found (same sill line, similar size, next to the row, not overlapping) and must differ clearly from the wall (contrast 14+).
 - Result: SketchUp input 3 of 5 -> 5 of 5; apartment input 6; massing sketch still 0. The boxes sit roughly on the openings (left box a bit short, right box covers the arch top as well as the door): good enough for glass lighting, check by eye before relying on exact edges.
+
+## Branding (round 10)
+- Added `app/brand.py`, `/api/brand` (GET/POST), `/api/brand/logo`, `/api/review/{token}/logo`, a Branding panel in the sidebar, branded review page, PDF sheet and deck cover.
+- Checked in a browser (mock mode) and by rendering the PDF pages; 3 new tests (validation, per-user separation, public review uses the owner's brand).
+- Not done: custom fonts, a branded login screen, a custom domain for review links (they use the server's address), branding the video/GIF, per-project (not per-user) branding. A very small or low-contrast logo is shown as uploaded: no automatic checks.
+- Accent colour is applied to the review page header bar, buttons and the PDF accent bar; text colour on buttons switches to white for dark accents.
+
+## Night glow, strictness, handles (round 10)
+- **Night/dusk lights** (`app/lights.py`, slider "window glow and lamps"): windows that look like glass (neutral/bluish, solid blocks) glow from inside with a soft spill on the wall; bright warm spots already in the picture bloom. Works best on flat-glass models (SketchUp: all 5 arches lit). On finished renders with reflective glass (Moliya) and small-window facades (apartment) it finds few or no panes, so little changes. Also used for the night frame of the video. Not AI: it will not invent lamps that are not there.
+- **Detection strictness** slider (default 50 % = previous behaviour) for arches (Preserve glass, `/api/detect_arches`) and gate/plate suggestions. Not strictly monotonic on every picture (arch kind auto-choice can flip): on the SketchUp crop 0-100 % gave 5,5,5,3,4 arches.
+- **Draggable boxes**: the gate/plate suggestion now shows editable boxes (move, resize), then "Paint these boxes". Checked with a scripted drag in mock mode only.
+
+- Branding profiles: the auto-review link made at the end of a Generate run uses the default branding (profile is not passed to background jobs); create the link by hand to use a profile. Link address is only stored, not verified.
+- Fixed: the branding screen's JavaScript had been dropped by an earlier edit; restored with profiles.
+- Not built: metric/imperial units (nothing in the app shows real-world sizes yet).

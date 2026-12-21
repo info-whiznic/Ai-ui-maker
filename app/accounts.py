@@ -20,12 +20,52 @@ DEFAULT_PLANS = {                       # units per month: 1 unit = one AI image
 }
 
 
+PLANS_FILE = None                       # set by the app: where the admin screen saves the plan list
+_KEY = re.compile(r"^[a-z0-9_]{2,20}$")
+
+
+def clean_plans(raw):
+    """Validate an admin-edited plan list. Returns {key: {label, units, price, stripe_price}}; raises ValueError with a plain message."""
+    if not isinstance(raw, dict) or "free" not in raw:
+        raise ValueError("There must be a plan called 'free'.")
+    out = {}
+    for k, v in raw.items():
+        if not _KEY.match(str(k)):
+            raise ValueError(f"Plan id '{k}' must be 2-20 lowercase letters, digits or _.")
+        if not isinstance(v, dict):
+            raise ValueError(f"Plan '{k}' is not valid.")
+        try:
+            units = float(v.get("units", 0))
+        except (TypeError, ValueError):
+            raise ValueError(f"Plan '{k}': images per month must be a number.")
+        if not (0 <= units <= 1e6):
+            raise ValueError(f"Plan '{k}': images per month must be between 0 and 1,000,000.")
+        label = str(v.get("label", "") or k).strip()[:30] or k
+        out[k] = {"label": label, "units": units, "price": str(v.get("price", "") or "").strip()[:24], "stripe_price": str(v.get("stripe_price", "") or "").strip()[:80]}
+    if len(out) > 12:
+        raise ValueError("At most 12 plans.")
+    return out
+
+
 def plans():
+    base = {k: dict(v, price=v.get("price", ""), stripe_price="") for k, v in DEFAULT_PLANS.items()}
     try:
         extra = json.loads(os.getenv("PLANS_JSON", "") or "{}")
-        return {**DEFAULT_PLANS, **{k: {"label": str(v.get("label", k)), "units": float(v.get("units", 0))} for k, v in extra.items()}}
+        base = {**base, **{k: {"label": str(v.get("label", k)), "units": float(v.get("units", 0)), "price": str(v.get("price", "")), "stripe_price": ""} for k, v in extra.items()}}
     except Exception:
-        return DEFAULT_PLANS
+        pass
+    try:
+        if PLANS_FILE and Path(PLANS_FILE).is_file():
+            return clean_plans(json.loads(Path(PLANS_FILE).read_text()))      # the admin screen's list wins
+    except Exception:
+        pass
+    return base
+
+
+def save_plans(raw):
+    clean = clean_plans(raw)
+    Path(PLANS_FILE).write_text(json.dumps(clean, indent=1))
+    return clean
 
 
 class Accounts:

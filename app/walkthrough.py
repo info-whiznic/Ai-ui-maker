@@ -17,7 +17,7 @@ def key_frames(src, looks, relight, max_w):
         src = src.resize((max_w, round(src.height * max_w / src.width)), Image.LANCZOS)
     out = []
     for k in looks:
-        im, _ = preservemod.preserve(src, k, relight, True, 0.3, 0.25)
+        im, _ = preservemod.preserve(src, k, relight, True, 0.3, 0.25, lights=0.8)
         out.append(im.convert("RGB"))
     return out
 
@@ -36,6 +36,36 @@ def build_frames(keys, per=10, zoom=0.05):
         w, h = W * (1 - k), H * (1 - k)
         x, y = (W - w) / 2, (H - h) / 2
         out.append(f.crop((round(x), round(y), round(x + w), round(y + h))).resize((W, H), Image.BICUBIC))
+    return out
+
+
+def brand_frames(frames, br, logo=None):
+    """Stamps the company's logo (or name) and a thin accent bar on every frame: video and GIF carry the studio's branding."""
+    from PIL import ImageDraw, ImageFont
+    from . import brand as brandmod
+    acc = brandmod.rgb(br["accent"])
+    out = []
+    for f in frames:
+        f = f.convert("RGB").copy(); W, H = f.size
+        d = ImageDraw.Draw(f, "RGBA")
+        bh = max(4, H // 120)
+        d.rectangle((0, H - bh, W, H), fill=acc + (255,))
+        m = max(10, W // 60)
+        if logo is not None:
+            lh = max(24, H // 10); lw = round(logo.width * lh / logo.height)
+            if lw > W // 4:
+                lw = W // 4; lh = round(logo.height * lw / logo.width)
+            lg = logo.convert("RGBA").resize((lw, lh), Image.LANCZOS)
+            d.rounded_rectangle((W - lw - 2 * m, H - lh - 2 * m - bh, W - m + 2, H - m - bh + 2), radius=8, fill=(255, 255, 255, 150))
+            f.paste(lg, (W - lw - m - 4, H - lh - m - bh - 4), lg)
+        elif br.get("company"):
+            try:
+                fnt = ImageFont.truetype("DejaVuSans-Bold.ttf", max(14, H // 28))
+            except Exception:
+                fnt = ImageFont.load_default()
+            w = d.textlength(br["company"], font=fnt)
+            d.text((W - w - m, H - bh - m - max(14, H // 28) - 4), br["company"], fill=(255, 255, 255, 235), font=fnt, stroke_width=2, stroke_fill=(0, 0, 0, 140))
+        out.append(f)
     return out
 
 

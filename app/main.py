@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 import cv2
 
-from . import accounts, terms, protect as protectmod, preserve as preservemod, edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
+from . import accounts, brand as brandmod, terms, protect as protectmod, preserve as preservemod, edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
 from . import presets as presetmod
 from .presets import CLEAN_NEG, BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
@@ -113,6 +113,7 @@ ACCOUNTS_ON = os.getenv("ACCOUNTS", "0") == "1"
 ALLOW_SIGNUP = os.getenv("ALLOW_SIGNUP", "1") == "1"
 ADMIN_EMAILS = {e.strip().lower() for e in os.getenv("ADMIN_EMAILS", "").split(",") if e.strip()}
 ACC = accounts.Accounts(OUT_ROOT / "accounts.db") if ACCOUNTS_ON else None      # tests may set this
+accounts.PLANS_FILE = OUT_ROOT / "plans.json" if ACCOUNTS_ON else None
 _basic_cache = {}
 
 
@@ -144,14 +145,14 @@ def _identify(request):
     return _authed(request), ""
 
 
-PUBLIC_PATHS = ("/api/login", "/api/signup", "/api/auth_required", "/api/health", "/config.js", "/sw.js", "/terms", "/api/billing/webhook")
+PUBLIC_PATHS = ("/i18n.js", "/api/login", "/api/signup", "/api/auth_required", "/api/health", "/config.js", "/sw.js", "/terms", "/api/billing/webhook")
 
 
 @app.middleware("http")
 async def guard(request, call_next):
     from fastapi.responses import JSONResponse, Response
     path = request.url.path
-    public = (path.startswith("/review/") or (path.startswith("/api/review/") and path != "/api/review/")
+    public = (path.startswith("/review/") or path.startswith("/lang/") or (path.startswith("/api/review/") and path != "/api/review/")
               or path in PUBLIC_PATHS or request.method == "OPTIONS" or (ACC is not None and path == "/"))
     ok, uid = _identify(request)
     CURRENT_USER.set(uid)
@@ -246,7 +247,7 @@ def _me():
     lim = ACC.limit(u); used = ACC.used(u["id"])
     return {"email": u["email"], "plan": u["plan"], "plan_label": accounts.plans().get(u["plan"], {}).get("label", u["plan"]), "admin": bool(u["is_admin"]),
             "used": round(used, 1), "limit": lim, "remaining": None if lim is None else round(max(0.0, lim - used), 1), "month": ACC.month(),
-            "plans": {k: v for k, v in accounts.plans().items()}, "billing": bool(os.getenv("STRIPE_SECRET_KEY"))}
+            "plans": {k: {kk: vv for kk, vv in v.items() if kk != "stripe_price"} for k, v in accounts.plans().items()}, "billing": bool(os.getenv("STRIPE_SECRET_KEY"))}
 
 
 @app.get("/api/me")
@@ -284,6 +285,22 @@ def api_admin_users():
     return [{**u, "used": round(ACC.used(u["id"]), 1)} for u in ACC.users()]
 
 
+@app.get("/api/admin/plans")
+def api_admin_plans_get():
+    _admin_only()
+    return {"plans": accounts.plans(), "stripe_configured": bool(os.getenv("STRIPE_SECRET_KEY"))}
+
+
+@app.post("/api/admin/plans")
+def api_admin_plans_set(plans: str = Form(...)):
+    """Replace the plan list (ids, names, AI images per month, price text, Stripe price id). Takes effect at once for everyone."""
+    _admin_only()
+    try:
+        return {"plans": accounts.save_plans(json.loads(plans))}
+    except (ValueError, json.JSONDecodeError) as e:
+        raise HTTPException(400, str(e) if isinstance(e, ValueError) else "That is not a valid plan list.")
+
+
 @app.post("/api/admin/plan")
 def api_admin_plan(email: str = Form(...), plan: str = Form(...)):
     _admin_only()
@@ -298,7 +315,7 @@ def api_admin_plan(email: str = Form(...), plan: str = Form(...)):
 def api_checkout(plan: str = Form(...)):
     """Start a Stripe Checkout subscription. Needs STRIPE_SECRET_KEY and STRIPE_PRICE_<PLAN> (not exercised against live Stripe)."""
     import urllib.request, urllib.parse, urllib.error
-    key = os.getenv("STRIPE_SECRET_KEY", ""); price = os.getenv("STRIPE_PRICE_" + plan.upper(), "")
+    key = os.getenv("STRIPE_SECRET_KEY", ""); price = (accounts.plans().get(plan, {}).get("stripe_price") or os.getenv("STRIPE_PRICE_" + plan.upper(), ""))
     u = ACC.get(CURRENT_USER.get()) if ACC is not None and CURRENT_USER.get() else None
     if not u or not key or not price or plan not in accounts.plans() or plan == "free":
         raise HTTPException(400, "Billing is not set up for this plan.")
@@ -353,6 +370,19 @@ def config_js():
     """Same-origin default: the page talks to the server it came from. On a static host this file sets `apiBase`."""
     from fastapi.responses import Response
     return Response("window.APP_CONFIG = window.APP_CONFIG || { apiBase: \"\" };\n", media_type="application/javascript")
+
+
+@app.get("/i18n.js")
+def i18n_js():
+    return FileResponse(ROOT / "static" / "i18n.js", media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/lang/{name}")
+def lang_file(name: str):
+    f = ROOT / "static" / "lang" / Path(name).name
+    if f.suffix != ".json" or not f.is_file():
+        raise HTTPException(404, "No such language")
+    return FileResponse(f, media_type="application/json", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/sw.js")
@@ -983,7 +1013,7 @@ async def api_preserve(
     image: UploadFile = File(None), source_id: str = Form(""),
     looks: str = Form("day,golden,dusk"), relight: float = Form(0.35), shadow: int = Form(1),
     glass: float = Form(0.3), polish: float = Form(0.25), autocrop: int = Form(0), upscale: int = Form(0),
-    ai_sky: int = Form(0), ai_trees: int = Form(0), engine: str = Form("sd15"), wet: float = Form(0.0), people: int = Form(0), cars: int = Form(0), plants: int = Form(0), seed: int = Form(7),
+    ai_sky: int = Form(0), ai_trees: int = Form(0), lights: float = Form(0.8), strict: float = Form(0.5), engine: str = Form("sd15"), wet: float = Form(0.0), people: int = Form(0), cars: int = Form(0), plants: int = Form(0), seed: int = Form(7),
 ):
     """Preserve-exactly mode: no AI repaint. Sky, light, shadow and glass reflections change; the building's pixels stay."""
     if image is not None and image.filename:
@@ -1008,12 +1038,12 @@ async def api_preserve(
                 job["stage"] = f"AI sky/trees · {skymod.SKIES[k][0]}"
                 base, info0 = preservemod.ai_environment(src, k, bool(ai_sky), bool(ai_trees), engine, seed, progress=progress)
                 out, info = preservemod.preserve(base, k, 0.0 if ai_sky else relight, bool(shadow), max(0.0, min(glass, 1.0)),
-                                                 max(0.0, min(polish, 1.0)), keep_sky=bool(ai_sky))
+                                                 max(0.0, min(polish, 1.0)), keep_sky=bool(ai_sky), lights=max(0.0, min(lights, 1.0)), strict=max(0.0, min(strict, 1.0)))
                 info["notes"] = [n for n in info0["notes"] if "unchanged" not in n] + [n for n in info["notes"] if "unchanged" not in n]
                 same, shift = preservemod.fidelity(src, out, preservemod.building_mask(src))
                 info.update({"fidelity": same, "shift": shift}); info["notes"].append(f"{same:g}% of the building's pixels are unchanged.")
             else:
-                out, info = preservemod.preserve(src, k, relight, bool(shadow), max(0.0, min(glass, 1.0)), max(0.0, min(polish, 1.0)))
+                out, info = preservemod.preserve(src, k, relight, bool(shadow), max(0.0, min(glass, 1.0)), max(0.0, min(polish, 1.0)), lights=max(0.0, min(lights, 1.0)), strict=max(0.0, min(strict, 1.0)))
             notes = list(info["notes"])
             for cat, n_, lo_, hi_ in (("Plants", plants, 0.06, 0.12), ("Cars", cars, 0.05, 0.08), ("People", people, 0.07, 0.10)):
                 if n_ > 0:
@@ -1033,7 +1063,8 @@ async def api_preserve(
 
 @app.post("/api/walkthrough")
 def api_walkthrough(image: UploadFile = File(None), source_id: str = Form(""), looks: str = Form("day,golden,dusk,night"),
-                    relight: float = Form(0.35), seconds: float = Form(6.0), width: int = Form(960)):
+                    relight: float = Form(0.35), seconds: float = Form(6.0), width: int = Form(960),
+                    branded: int = Form(0), profile: str = Form("")):
     """Short time-of-day clip from Preserve-exactly frames (no AI, no GPU, no usage charge). GIF always, MP4 when ffmpeg is installed."""
     from . import walkthrough
     if image is not None and image.filename:
@@ -1049,6 +1080,10 @@ def api_walkthrough(image: UploadFile = File(None), source_id: str = Form(""), l
     per = max(3, min(24, round(max(2.0, min(seconds, 20.0)) * fps / (len(wanted) if len(wanted) > 1 else 1))))
     keys = walkthrough.key_frames(src, wanted, max(0.0, min(relight, 1.0)), width)
     frames = walkthrough.build_frames(keys, per)
+    if branded:
+        _use_profile(profile)
+        br, logo = _brand_now()
+        frames = walkthrough.brand_frames(frames, br, logo)
     name = f"{sid}_walk_{uuid.uuid4().hex[:5]}"
     made = walkthrough.save(frames, OUT / name, fps)
     return {"source_id": sid, "frames": len(frames), "seconds": round(len(frames) / fps, 1), "gif": f"/outputs/{name}.gif",
@@ -1056,7 +1091,7 @@ def api_walkthrough(image: UploadFile = File(None), source_id: str = Form(""), l
 
 
 @app.post("/api/suggest_parts")
-def api_suggest_parts(source_id: str = Form(...)):
+def api_suggest_parts(source_id: str = Form(...), strict: float = Form(0.5)):
     """Where the gate and the name plate probably are on this model (CLIP scoring, a few seconds on CPU). A suggestion to confirm."""
     from . import parts
     sid = Path(source_id).name
@@ -1067,7 +1102,7 @@ def api_suggest_parts(source_id: str = Form(...)):
         raise HTTPException(400, "Unknown model. Generate or Preserve once first.")
     img = Image.open(f).convert("RGB"); W, H = img.size
     try:
-        found = parts.suggest(img)
+        found = parts.suggest(img, max(0.0, min(strict, 1.0)))
     except Exception as e:
         raise HTTPException(503, f"Could not load the detection model ({str(e)[:120]}). It needs internet once to download.")
     for p_ in found:
@@ -1391,10 +1426,58 @@ def surfaces_delete(sid: str):
     return {"ok": True}
 
 
+# ---------- before / after comparison (PNG or PDF) ----------
+def _compare_page(before, after, title, br, logo, sub=""):
+    from PIL import ImageDraw, ImageFont
+    def font(sz):
+        try:
+            return ImageFont.truetype("DejaVuSans.ttf", sz)
+        except Exception:
+            return ImageFont.load_default()
+    H = 1100; top = 150; bot = 70
+    def fit(im):
+        k = H / im.height; return im.resize((max(1, round(im.width * k)), H), Image.LANCZOS)
+    a, b = fit(before.convert("RGB")), fit(after.convert("RGB"))
+    gap = 40; W = a.width + b.width + gap * 3
+    pg = Image.new("RGB", (W, top + H + bot), "white"); d = ImageDraw.Draw(pg)
+    _brand_header(pg, br, logo, font)
+    d.text((gap, 34), title[:50] or "Before / after", fill=(20, 20, 20), font=font(40))
+    if sub:
+        d.text((gap, 90), sub[:90], fill=(110, 110, 110), font=font(22))
+    pg.paste(a, (gap, top)); pg.paste(b, (gap * 2 + a.width, top))
+    for x, lab in ((gap, "Your model"), (gap * 2 + a.width, "Concept render")):
+        w = d.textlength(lab, font=font(24)); d.rectangle((x + 12, top + 12, x + 32 + w, top + 52), fill=(0, 0, 0)); d.text((x + 22, top + 16), lab, fill=(255, 255, 255), font=font(24))
+    d.text((gap, top + H + 20), br["footer"] or "AI concept for presentation. Final materials and geometry per the 3D model.", fill=(130, 130, 130), font=font(18))
+    if br["contact"]:
+        w = d.textlength(br["contact"], font=font(18)); d.text((W - gap - w, top + H + 20), br["contact"], fill=brandmod.rgb(br["accent"]), font=font(18))
+    return pg
+
+
+@app.get("/api/compare")
+def api_compare(url: str, fmt: str = "png", profile: str = ""):
+    """Your model next to the render as one branded picture (png) or one-page PDF: easy to send or print."""
+    from fastapi.responses import Response
+    _use_profile(profile)
+    found = _find_options([url])
+    if not found:
+        raise HTTPException(404, "That result was not found in your history.")
+    h, o = found[0]
+    bf = h.get("input_url") or o.get("before") or ""
+    if not bf or not (OUT / Path(bf).name).is_file():
+        raise HTTPException(404, "There is no 'before' picture for this result.")
+    br, logo = _brand_now()
+    pg = _compare_page(Image.open(OUT / Path(bf).name), Image.open(OUT / Path(o["url"]).name), "Before / after", br, logo, o.get("label", ""))
+    buf = io.BytesIO()
+    if fmt == "pdf":
+        pg.save(buf, "PDF", resolution=150); return Response(buf.getvalue(), media_type="application/pdf", headers={"Content-Disposition": 'attachment; filename="before_after.pdf"'})
+    pg.save(buf, "PNG"); return Response(buf.getvalue(), media_type="image/png", headers={"Content-Disposition": 'attachment; filename="before_after.png"'})
+
+
 # ---------- client presentation sheet (PDF) ----------
 @app.get("/api/sheet/{job_id}/{index}")
-def sheet(job_id: str, index: int):
+def sheet(job_id: str, index: int, profile: str = ""):
     from fastapi.responses import Response
+    _use_profile(profile)
     h = next((x for x in _read_history() if x["id"] == job_id), None)
     if not h and job_id in JOBS:
         j = _own_job(job_id); h = {"settings": j["settings"], "options": j["options"], "input_url": j.get("input_url", "")}
@@ -1597,7 +1680,9 @@ def _rev_read(token):
     f = REVDIR / f"{tok}.json"
     if not f.is_file() or len(Path(token).name) != 20:
         raise HTTPException(404, "This review link does not exist")
-    return json.loads(f.read_text())
+    d = json.loads(f.read_text())
+    _use_profile(d.get("profile", ""))                    # the client sees the branding this review was created with
+    return d
 
 
 def _rev_write(d):
@@ -1614,25 +1699,26 @@ def _clean_options(opts):
     return clean
 
 
-def _make_review(title, opts, input_url="", intro=""):
+def _make_review(title, opts, input_url="", intro="", profile=""):
     clean = _clean_options(opts)
     inp = Path(input_url).name if input_url else ""
     d = {"token": uuid.uuid4().hex[:20], "title": title[:120], "intro": intro[:1000], "options": clean, "versions": [],
-         "input": inp if inp and (OUT / inp).is_file() else "", "comments": [], "votes": {}, "created": time.time()}
+         "input": inp if inp and (OUT / inp).is_file() else "", "comments": [], "votes": {}, "created": time.time(), "profile": brandmod.slug(profile)}
     _rev_write(d)
     (REVINDEX / d["token"]).write_text(CURRENT_USER.get())
     return {"token": d["token"], "url": f"/review/{d['token']}"}
 
 
 @app.post("/api/review/")
-async def review_create(title: str = Form("Facade concepts"), options: str = Form(...), input_url: str = Form(""), intro: str = Form("")):
+async def review_create(title: str = Form("Facade concepts"), options: str = Form(...), input_url: str = Form(""), intro: str = Form(""), profile: str = Form("")):
     """options: JSON list of {url,label}. Creates an unguessable link a client can open without the password."""
     try:
         opts = json.loads(options)
         assert isinstance(opts, list) and 1 <= len(opts) <= 12
     except Exception:
         raise HTTPException(400, "Send 1-12 options as JSON")
-    return _make_review(title, opts, input_url, intro)
+    _use_profile(profile)
+    return _make_review(title, opts, input_url, intro, BRAND_PROFILE.get())
 
 
 def _rev_version(d, v):
@@ -1643,10 +1729,90 @@ def _rev_version(d, v):
     return vs[max(v, 0)]
 
 
+BRANDDIR = UserPath(OUT_ROOT, "brand")
+import contextvars as _cv
+BRAND_PROFILE = _cv.ContextVar("brand_profile", default="")      # which branding profile this request uses ("" = the default one)
+
+
+def _brand_now():
+    pr = BRAND_PROFILE.get()
+    br = brandmod.load(BRANDDIR, pr)
+    return br, (brandmod.logo_image(BRANDDIR, pr) if br["has_logo"] else None)
+
+
+def _use_profile(profile):
+    """Pick a saved branding profile for this request; an unknown name falls back to the default branding."""
+    sl = brandmod.slug(profile)
+    if sl and sl != "default" and not (brandmod.logo_path(BRANDDIR, sl).with_suffix(".json")).is_file():
+        sl = ""
+    BRAND_PROFILE.set(sl)
+
+
+@app.get("/api/brand")
+def api_brand_get(profile: str = ""):
+    return brandmod.load(BRANDDIR, profile)
+
+
+@app.get("/api/brand/profiles")
+def api_brand_profiles():
+    return {"profiles": [{"id": "", "name": "Default"}] + brandmod.list_profiles(BRANDDIR)}
+
+
+@app.post("/api/brand")
+async def api_brand_set(company: str = Form(""), tagline: str = Form(""), accent: str = Form(""), contact: str = Form(""), footer: str = Form(""),
+                        link_base: str = Form(""), profile: str = Form(""), profile_name: str = Form(""),
+                        logo: UploadFile = File(None), remove_logo: int = Form(0)):
+    data = await logo.read() if logo is not None and logo.filename else None
+    if data and len(data) > 4 * 1024 * 1024:
+        raise HTTPException(413, "Logo is too large (max 4 MB).")
+    if profile and not brandmod.slug(profile):
+        raise HTTPException(400, "Give the profile a name (letters or digits).")
+    n = len(brandmod.list_profiles(BRANDDIR))
+    if brandmod.slug(profile) not in ("", "default") and n >= 20 and not any(p["id"] == brandmod.slug(profile) for p in brandmod.list_profiles(BRANDDIR)):
+        raise HTTPException(400, "At most 20 branding profiles.")
+    try:
+        return brandmod.save(BRANDDIR, {"company": company, "tagline": tagline, "accent": accent, "contact": contact, "footer": footer, "link_base": link_base,
+                                        "name": profile_name or profile}, data, bool(remove_logo), profile)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(400, "The logo could not be read as a picture (use PNG, JPG or WebP).")
+
+
+@app.delete("/api/brand/profile/{profile}")
+def api_brand_profile_delete(profile: str):
+    if not brandmod.delete_profile(BRANDDIR, profile):
+        raise HTTPException(400, "The default branding cannot be deleted.")
+    return {"ok": True}
+
+
+@app.get("/api/brand/logo")
+def api_brand_logo(profile: str = ""):
+    f = brandmod.logo_path(BRANDDIR, profile)
+    if not f.is_file():
+        raise HTTPException(404, "No logo")
+    return FileResponse(f, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/review/{token}/logo")
+def review_logo(token: str):
+    _rev_read(token)                         # also switches to the owner's folder (and branding profile) for this public request
+    f = brandmod.logo_path(BRANDDIR, BRAND_PROFILE.get())
+    if not f.is_file():
+        raise HTTPException(404, "No logo")
+    return FileResponse(f, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/review/{token}")
 def review_page(token: str):
     _rev_read(token)
     return FileResponse(ROOT / "static" / "review.html")
+
+
+def _public_brand(token):
+    b = brandmod.load(BRANDDIR, BRAND_PROFILE.get())
+    return {"company": b["company"], "tagline": b["tagline"], "accent": b["accent"], "contact": b["contact"], "footer": b["footer"], "link_base": b["link_base"],
+            "logo_url": f"/api/review/{token}/logo" if b["has_logo"] else ""}
 
 
 @app.get("/api/review/{token}")
@@ -1657,7 +1823,7 @@ def review_data(token: str, v: int = -1):
     ver = _rev_version(d, cur)
     return {"title": d["title"], "intro": d["intro"], "has_input": bool(d["input"]), "version": cur, "versions": nv + 1, "note": ver.get("note", ""),
             "options": [{"label": o["label"], "url": f"/api/review/{token}/image/{i}?v={cur}"} for i, o in enumerate(ver["options"])],
-            "comments": d["comments"][-100:], "votes": d["votes"]}
+            "comments": d["comments"][-100:], "votes": d["votes"], "brand": _public_brand(token)}
 
 
 @app.get("/api/review/{token}/image/{i}")
@@ -1789,9 +1955,26 @@ def _find_options(urls):
     return found
 
 
+def _brand_header(pg, br, logo, fnt):
+    """Accent bar across the top, the logo at the top right and the company name under the title area."""
+    from PIL import ImageDraw
+    d = ImageDraw.Draw(pg); W = pg.width
+    d.rectangle((0, 0, W, 14), fill=brandmod.rgb(br["accent"]))
+    if logo is not None:
+        lg = logo.copy(); lg.thumbnail((360, 110), Image.LANCZOS)
+        pg.paste(lg, (W - 60 - lg.width, 34), lg)
+    if br["company"]:
+        w = d.textlength(br["company"], font=fnt(22))
+        if logo is None:
+            d.text((W - 60 - w, 44), br["company"], fill=brandmod.rgb(br["accent"]), font=fnt(22))
+        else:
+            d.text((W - 60 - w, 34 + min(110, logo.height) + 8), br["company"], fill=(90, 90, 90), font=fnt(20))
+
+
 def _sheet_page(h, o):
     from PIL import ImageDraw, ImageFont
     W, H = 1754, 1240
+    br, logo = _brand_now()
     pg = Image.new("RGB", (W, H), "white"); d = ImageDraw.Draw(pg)
     def font(sz):
         for f in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"):
@@ -1834,7 +2017,10 @@ def _sheet_page(h, o):
     y += 10; d.text((x0, y), "What was changed", fill=(90, 90, 90), font=font(20)); y += 30
     for t in what_changed(o)[:6]:
         para(t, "- ")
-    d.text((60, H - 50), "AI concept for presentation. Final materials and geometry per the 3D model.", fill=(130, 130, 130), font=font(18))
+    _brand_header(pg, br, logo, font)
+    d.text((60, H - 50 if not br["contact"] else H - 76), br["footer"] or "AI concept for presentation. Final materials and geometry per the 3D model.", fill=(130, 130, 130), font=font(18))
+    if br["contact"]:
+        d.text((60, H - 46), br["contact"], fill=brandmod.rgb(br["accent"]), font=font(18))
     return pg
 
 
@@ -1846,8 +2032,18 @@ def _deck_pages(pairs, title):
             return ImageFont.truetype("DejaVuSans.ttf", sz)
         except Exception:
             return ImageFont.load_default()
+    br, logo = _brand_now(); acc = brandmod.rgb(br["accent"])
     cover = Image.new("RGB", (W, H), (24, 26, 31)); d = ImageDraw.Draw(cover)
-    d.text((100, 480), title[:60], fill=(240, 240, 240), font=font(72)); d.text((100, 590), f"{len(pairs)} concept option(s)", fill=(224, 164, 88), font=font(32))
+    d.rectangle((0, 0, W, 14), fill=acc)
+    d.text((100, 480), title[:60], fill=(240, 240, 240), font=font(72)); d.text((100, 590), f"{len(pairs)} concept option(s)", fill=brandmod.on_dark(acc), font=font(32))
+    if logo is not None:
+        lg = logo.copy(); lg.thumbnail((420, 160), Image.LANCZOS); cover.paste(lg, (100, 100), lg)
+    if br["company"]:
+        d.text((100, 700), br["company"], fill=(240, 240, 240), font=font(36))
+    if br["tagline"]:
+        d.text((100, 752), br["tagline"][:90], fill=(170, 175, 185), font=font(26))
+    if br["contact"]:
+        d.text((100, H - 90), br["contact"], fill=brandmod.on_dark(acc), font=font(24))
     first = Image.open(OUT / Path(pairs[0][1]["url"]).name).convert("RGB"); first.thumbnail((620, 700)); cover.paste(first, (W - first.width - 100, (H - first.height) // 2))
     pages = [cover] + [_sheet_page(h, o) for h, o in pairs]
     summ = Image.new("RGB", (W, H), "white"); d = ImageDraw.Draw(summ); d.text((60, 40), "Summary", fill=(20, 20, 20), font=font(44))
@@ -1863,13 +2059,14 @@ def _deck_pages(pairs, title):
 
 
 @app.post("/api/deck")
-async def api_deck(urls: str = Form(...), title: str = Form("Facade concepts")):
+async def api_deck(urls: str = Form(...), title: str = Form("Facade concepts"), profile: str = Form("")):
     """Multi-page PDF: cover, one page per option (render, model, palette, materials, scores), summary."""
     from fastapi.responses import Response
     try:
         ul = json.loads(urls); assert isinstance(ul, list) and 1 <= len(ul) <= 12
     except Exception:
         raise HTTPException(400, "Send 1-12 image urls as JSON")
+    _use_profile(profile)
     found = _find_options(ul)
     if not found:
         raise HTTPException(404, "Those renders were not found in the history")
@@ -2024,13 +2221,56 @@ async def api_match_preview(
 
 
 @app.post("/api/detect_arches")
-async def api_detect_arches(source: str = Form(...), arch_kind: str = Form("auto")):
+async def api_detect_arches(source: str = Form(...), arch_kind: str = Form("auto"), strict: float = Form(0.5)):
     """Find pointed-arch openings in a picture: boxes [x, y, w, h] in pixels, left to right."""
     name, img = _load_source(source)
     if arch_kind not in ("auto", "pointed", "round", "box_round", "box_pointed", "shape"):
         raise HTTPException(400, "arch_kind must be auto, pointed, round, box_round, box_pointed or shape")
-    boxes, kind = finishmod.detect_arches(img, kind=arch_kind, return_kind=True)
+    boxes, kind = finishmod.detect_arches(img, kind=arch_kind, return_kind=True, strict=max(0.0, min(strict, 1.0)))
     return {"count": len(boxes), "boxes": boxes, "kind": kind, "size": list(img.size)}
+
+
+@app.post("/api/apply_look")
+async def api_apply_look(image: UploadFile = File(...), from_url: str = Form(...), ref_scale: float = Form(0.7), autocrop: int = Form(1)):
+    """Render ANOTHER view of the same building (side, rear, other angle) with the same look as a finished result: the same style, colours,
+    materials, engine and seed, plus the finished render as the reference picture so materials and tone carry over."""
+    import inspect
+    found = _find_options([from_url])
+    if not found:
+        raise HTTPException(404, "That result was not found in your history.")
+    h, o = found[0]; st = h.get("settings") or {}
+    if o.get("kind") in ("preserve", "inpaint") or st.get("kind") in ("preserve", "object"):
+        raise HTTPException(400, "Choose a finished AI render of the front view (not an edited or Preserve image).")
+    fp = OUT / Path(o["url"]).name
+    if not fp.is_file():
+        raise HTTPException(404, "The render file is missing.")
+    args = {}
+    for name, prm in inspect.signature(generate).parameters.items():
+        d = prm.default
+        args[name] = getattr(d, "default", None) if hasattr(d, "default") else d
+    ref = UploadFile(file=io.BytesIO(fp.read_bytes()), filename="front.png")
+    key = o.get("preset") or (st.get("presets") or "dusk").split(",")[0]
+    args.update(image=image, source_id="", reference=ref, use_ref=1, ref_scale=max(0.0, min(ref_scale, 1.0)), autocrop=autocrop,
+                prompt=st.get("prompt", ""), negative=st.get("negative") or NEGATIVE, presets=key, per_preset=1, tune=1,
+                combos=(o.get("combo") or st.get("combos", "").split(",")[0] or ""), modes=st.get("modes", "canny"), custom=st.get("custom", "{}") or "{}",
+                engine=st.get("engine", "sd15"), steps=int(st.get("steps") or 0), guidance=float(st.get("guidance") or 0), control_scale=float(st.get("control_scale") or 1.0),
+                seed=int(o.get("seed") if o.get("seed") is not None else st.get("seed", -1)), keep_colors=float(st.get("keep_colors") or 0),
+                glass_lock=int(st.get("glass_lock", 1)), clean=int(st.get("clean", 1)), pairs="", auto_review=0, upscale=int(bool(st.get("upscale", 1))))
+    return await generate(**args)
+
+
+@app.post("/api/style_from_image_ai")
+async def api_style_from_image_ai(image: UploadFile = File(...)):
+    """Smarter draft than /api/style_from_image: also names the architectural style, materials and mood (CLIP; one-time model download)."""
+    from . import stylefrom
+    try:
+        im = Image.open(io.BytesIO(await image.read())).convert("RGB")
+    except Exception:
+        raise HTTPException(400, "This file could not be read as a picture.")
+    try:
+        return stylefrom.describe(im)
+    except Exception as e:
+        raise HTTPException(503, f"Could not load the analysis model ({str(e)[:120]}). It needs internet once to download.")
 
 
 @app.post("/api/styles")

@@ -56,7 +56,7 @@ def windows(x0, x1, y0, y1, limit=420):
     return out
 
 
-def suggest(img):
+def suggest(img, strict=0.5):
     """[{kind: 'gate'|'plate', box: [x, y, w, h], score}] in image pixels; at most one of each, only when CLIP is fairly sure."""
     import torch
     img = img.convert("RGB"); W, H = img.size
@@ -81,7 +81,7 @@ def suggest(img):
     for kind in ("gate", "plate"):
         p = sc[:, [i for i, k in enumerate(c["kinds"]) if k == kind]].sum(1)
         b = int(p.argmax())
-        if p[b] < MIN_SCORE:
+        if p[b] < MIN_SCORE + 0.3 * (strict - 0.5):          # strict 0.5 = 0.6; lenient finds more, strict only the sure ones
             continue
         x, y, w, h = cands[b]
         if kind == "gate":              # a gate is bigger than one window: join the neighbouring windows that also say "gate"

@@ -1112,6 +1112,7 @@ def _accounts_client(monkeypatch, tmp_path, plan_units=None):
     from fastapi.testclient import TestClient
     from app import main, accounts
     monkeypatch.setattr(main, "ACC", accounts.Accounts(tmp_path / "acc.db"))
+    monkeypatch.setattr(accounts, "PLANS_FILE", tmp_path / "plans.json")
     monkeypatch.setattr(main, "ALLOW_SIGNUP", True)
     main._login_hits.clear()
     return TestClient(main.app), main
@@ -1305,10 +1306,190 @@ def test_grade_sky_recolours_blue_ai_sky_to_golden():
 def test_suggest_parts_endpoint_uses_detector(client, monkeypatch):
     import io
     from app import parts
-    monkeypatch.setattr(parts, "suggest", lambda im: [{"kind": "gate", "box": [100, 600, 200, 300], "score": 0.9},
+    monkeypatch.setattr(parts, "suggest", lambda im, strict=0.5: [{"kind": "gate", "box": [100, 600, 200, 300], "score": 0.9},
                                                       {"kind": "plate", "box": [20, 700, 60, 40], "score": 0.8}])
     b = io.BytesIO(); _building_img().save(b, "PNG")
     sid = client.post("/api/walkthrough", files={"image": ("a.png", b.getvalue(), "image/png")}, data={"seconds": "2", "width": "480"}).json()["source_id"]
     d = client.post("/api/suggest_parts", data={"source_id": sid}).json()
     assert [p["kind"] for p in d["parts"]] == ["gate", "plate"] and abs(d["parts"][0]["rel"][0] - 100 / 900) < 1e-6
     assert client.post("/api/suggest_parts", data={"source_id": "nope"}).status_code == 400
+
+
+def test_branding_saved_validated_and_used_on_review_and_pdf(client, render):
+    import io, json
+    from PIL import Image
+    assert client.get("/api/brand").json()["company"] == "" and client.get("/api/brand/logo").status_code == 404
+    logo = io.BytesIO(); Image.new("RGBA", (900, 400), (200, 30, 30, 255)).save(logo, "PNG")
+    r = client.post("/api/brand", data={"company": "  Moliya Designs  ", "tagline": "Elevations that sell", "accent": "#12AB34", "contact": "+91 99999 00000\nmoliya.example",
+                                        "footer": "Concept only."}, files={"logo": ("l.png", logo.getvalue(), "image/png")})
+    b = r.json(); assert r.status_code == 200 and b["company"] == "Moliya Designs" and b["accent"] == "#12ab34" and b["has_logo"] and "\n" not in b["contact"]
+    lg = Image.open(io.BytesIO(client.get("/api/brand/logo").content)); assert lg.size[0] <= 600 and lg.size[1] <= 300          # shrunk
+    bad = client.post("/api/brand", data={"company": "x" * 500, "accent": "red; background:url(x)"}).json()
+    assert len(bad["company"]) == 60 and bad["accent"] == "#e0a458" and bad["has_logo"]                                         # bad colour -> default, logo kept
+    assert client.post("/api/brand", data={}, files={"logo": ("l.png", b"not a picture", "image/png")}).status_code == 400
+    client.post("/api/brand", data={"company": "Moliya Designs", "accent": "#12ab34", "footer": "Concept only.", "contact": "moliya.example"})
+    src = render["options"][0]["url"]
+    tok = client.post("/api/review/", data={"options": json.dumps([{"url": src, "label": "A"}]), "title": "R"}).json()["token"]
+    pb = client.get(f"/api/review/{tok}").json()["brand"]
+    assert pb["company"] == "Moliya Designs" and pb["accent"] == "#12ab34" and pb["logo_url"] == f"/api/review/{tok}/logo"
+    assert client.get(pb["logo_url"]).status_code == 200
+    urls = json.dumps([o["url"] for o in render["options"]])
+    pdf = client.post("/api/deck", data={"urls": urls, "title": "Moliya"}); assert pdf.status_code == 200 and pdf.content[:4] == b"%PDF"
+    assert client.post("/api/brand", data={"remove_logo": 1}).json()["has_logo"] is False
+
+
+def test_branding_is_per_user_and_public_review_uses_owner_brand(monkeypatch, tmp_path):
+    c, main = _accounts_client(monkeypatch, tmp_path)
+    ha, hb = _signup(c, "a@b.co"), _signup(c, "b@b.co")
+    c.post("/api/brand", headers=ha, data={"company": "Alpha Studio", "accent": "#ff0000"})
+    assert c.get("/api/brand", headers=ha).json()["company"] == "Alpha Studio" and c.get("/api/brand", headers=hb).json()["company"] == ""
+    r = c.post("/api/generate", headers=ha, files={"image": ("a.png", _png(_building_img()), "image/png")}, data={"presets": "dusk", "autocrop": "0", "upscale": "0"})
+    j = _wait_h(c, r.json()["job_id"], ha); url = j["options"][0]["url"]
+    tok = c.post("/api/review/", headers=ha, data={"title": "t", "options": __import__("json").dumps([{"url": url, "label": "x"}])}).json()["token"]
+    assert c.get(f"/api/review/{tok}").json()["brand"]["company"] == "Alpha Studio"            # no login needed, owner's brand
+    c.cookies.clear()
+    assert c.get("/api/brand").status_code == 401                                              # editing needs sign-in
+
+
+def test_on_dark_lifts_dark_accents_only():
+    from app import brand
+    assert brand.on_dark((224, 164, 88)) == (224, 164, 88)
+    assert sum(brand.on_dark((18, 110, 86))) > sum((18, 110, 86)) + 200
+
+
+def test_night_lights_light_windows_only_at_night():
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from app import lights
+    im = Image.new("RGB", (600, 600), (200, 190, 175)); d = ImageDraw.Draw(im)
+    d.rectangle((100, 200, 220, 420), fill=(70, 80, 95)); d.rectangle((380, 200, 500, 420), fill=(70, 80, 95))
+    wm = lights.window_mask(im); assert wm[300, 160] and wm[300, 440] and not wm[100, 100]
+    out, notes = lights.apply(im, "night", 0.8, src=im)
+    a = np.array(out).astype(int)
+    assert a[300, 160, 0] > a[300, 160, 2] + 15 and any("lit from inside" in n for n in notes)       # warm: red above blue
+    same, n2 = lights.apply(im, "day", 0.8, src=im); assert n2 == [] and np.array(same).tolist() == np.array(im).tolist()
+    assert lights.apply(im, "night", 0.0, src=im)[1] == []
+
+
+def test_strictness_changes_detection_and_is_passed_through(client, monkeypatch):
+    import io
+    from app import finish, parts
+    from app import main as M
+    seen = {}
+    monkeypatch.setattr(finish, "detect_arches", lambda im, **kw: (seen.update(kw) or ([], None)))
+    b = io.BytesIO(); _building_img().save(b, "PNG")
+    sid = client.post("/api/walkthrough", files={"image": ("a.png", b.getvalue(), "image/png")}, data={"seconds": "2", "width": "480"}).json()["source_id"]
+    client.post("/api/detect_arches", data={"source": f"{sid}_input.png", "strict": "0.9"})
+    assert abs(seen.get("strict", 0) - 0.9) < 1e-6
+    got = {}
+    monkeypatch.setattr(parts, "suggest", lambda im, strict=0.5: (got.update(s=strict) or []))
+    client.post("/api/suggest_parts", data={"source_id": sid, "strict": "2"}); assert got["s"] == 1.0                 # clamped
+    assert parts.MIN_SCORE + 0.3 * (0.9 - 0.5) > parts.MIN_SCORE
+
+
+def test_style_from_image_palette_and_endpoint(client, monkeypatch):
+    import io
+    from PIL import Image
+    from app import stylefrom
+    im = Image.new("RGB", (400, 500), (150, 190, 230)); im.paste(Image.new("RGB", (240, 380), (200, 150, 100)), (80, 60))
+    pal = stylefrom.palette(im)
+    assert pal and pal[0]["name"] in ("tan", "sand", "beige", "orange") and pal[0]["hex"].startswith("#")
+    monkeypatch.setattr(stylefrom, "describe", lambda i: {"label": "Modern Minimalist", "prompt": "modern minimalist facade, timber", "palette": [], "tags": {}})
+    b = io.BytesIO(); im.save(b, "PNG")
+    d = client.post("/api/style_from_image_ai", files={"image": ("a.png", b.getvalue(), "image/png")}).json()
+    assert d["label"] == "Modern Minimalist"
+    assert client.post("/api/style_from_image_ai", files={"image": ("a.png", b"junk", "image/png")}).status_code == 400
+    key = client.post("/api/styles", data={"label": d["label"], "prompt": d["prompt"]}).json()["key"]
+    assert key in client.get("/api/config").json()["presets"]
+
+
+def test_apply_look_reuses_style_and_front_render_as_reference(client, render):
+    import io
+    b = io.BytesIO(); _building_img(0).rotate(0).save(b, "PNG")
+    front = render["options"][0]
+    r = client.post("/api/apply_look", data={"from_url": front["url"], "autocrop": "0"}, files={"image": ("side.png", b.getvalue(), "image/png")})
+    assert r.status_code == 200, r.text
+    j = _wait(client, r.json()["job_id"]) if "_wait" in globals() else client.get(f"/api/jobs/{r.json()['job_id']}").json()
+    for _ in range(60):
+        j = client.get(f"/api/jobs/{r.json()['job_id']}").json()
+        if j["status"] in ("done", "error"): break
+        __import__("time").sleep(0.3)
+    assert j["status"] == "done" and len(j["options"]) == 1
+    assert j["settings"]["used_reference"] is True and j["settings"]["presets"] == front["preset"] and j["options"][0]["seed"] == front["seed"]
+    assert client.post("/api/apply_look", data={"from_url": "/outputs/none.png"}, files={"image": ("s.png", b.getvalue(), "image/png")}).status_code == 404
+
+
+def test_compare_png_and_pdf_branded(client, render):
+    client.post("/api/brand", data={"company": "Moliya", "accent": "#126e56", "footer": "Concept only."})
+    u = render["options"][0]["url"]
+    r = client.get("/api/compare", params={"url": u})
+    from PIL import Image; import io
+    im = Image.open(io.BytesIO(r.content)); assert r.status_code == 200 and im.width > im.height * 0.8 and r.headers["content-type"] == "image/png"
+    p = client.get("/api/compare", params={"url": u, "fmt": "pdf"}); assert p.status_code == 200 and p.content[:4] == b"%PDF"
+    assert client.get("/api/compare", params={"url": "/outputs/none.png"}).status_code == 404
+    client.post("/api/brand", data={"company": "", "footer": "", "accent": ""})                 # leave the shared test folder as we found it
+
+
+def test_branding_profiles_link_base_and_video_logo(client, render):
+    import io, json
+    from PIL import Image
+    client.post("/api/brand", data={"company": "Base Studio", "accent": "#112233"})
+    logo = io.BytesIO(); Image.new("RGBA", (400, 200), (10, 200, 10, 255)).save(logo, "PNG")
+    r = client.post("/api/brand", data={"profile": "Acme Homes", "profile_name": "Acme Homes", "company": "Acme", "accent": "#aa2200",
+                                        "link_base": "https://reviews.acme.example/"}, files={"logo": ("l.png", logo.getvalue(), "image/png")})
+    b = r.json(); assert r.status_code == 200 and b["company"] == "Acme" and b["has_logo"] and b["link_base"] == "https://reviews.acme.example"
+    assert client.get("/api/brand").json()["company"] == "Base Studio" and not client.get("/api/brand").json()["has_logo"]          # default untouched
+    assert [p["id"] for p in client.get("/api/brand/profiles").json()["profiles"]] == ["", "acme-homes"]
+    assert client.get("/api/brand/logo", params={"profile": "acme-homes"}).status_code == 200 and client.get("/api/brand/logo").status_code == 404
+    # unsafe link addresses are dropped
+    bad = client.post("/api/brand", data={"profile": "acme-homes", "company": "Acme", "link_base": "javascript:alert(1)"}).json()
+    assert bad["link_base"] == ""
+    client.post("/api/brand", data={"profile": "acme-homes", "company": "Acme", "accent": "#aa2200", "link_base": "https://reviews.acme.example"})
+    src = render["options"][0]["url"]
+    tok = client.post("/api/review/", data={"options": json.dumps([{"url": src, "label": "A"}]), "profile": "acme-homes"}).json()["token"]
+    pb = client.get(f"/api/review/{tok}").json()["brand"]
+    assert pb["company"] == "Acme" and pb["accent"] == "#aa2200" and pb["link_base"] == "https://reviews.acme.example"
+    assert client.get(pb["logo_url"]).status_code == 200
+    tok2 = client.post("/api/review/", data={"options": json.dumps([{"url": src, "label": "A"}])}).json()["token"]
+    assert client.get(f"/api/review/{tok2}").json()["brand"]["company"] == "Base Studio"
+    # video frames carry the logo
+    from app import walkthrough, brand as brandmod
+    fr = [Image.new("RGB", (640, 360), (40, 40, 40))] * 2
+    out = walkthrough.brand_frames(fr, {"accent": "#aa2200", "company": "Acme"}, Image.new("RGBA", (400, 200), (10, 200, 10, 255)))
+    assert out[0].getpixel((630, 359)) == (170, 34, 0) and out[0] != fr[0] and any(out[0].getpixel((x, 300))[1] > 120 for x in range(480, 640, 4))
+    # unknown profile name falls back; delete works, default cannot be deleted
+    assert client.delete("/api/brand/profile/acme-homes").status_code == 200 and client.delete("/api/brand/profile/default").status_code == 400
+    assert client.get(f"/api/review/{tok}").json()["brand"]["company"] == "Base Studio"
+    client.post("/api/brand", data={"company": "", "accent": ""})
+
+
+def test_language_files_are_served_and_valid(client):
+    import json
+    assert client.get("/i18n.js").status_code == 200
+    d = client.get("/lang/hi.json").json(); assert d["Generate options"] and d["_name"]
+    assert client.get("/lang/xx.json").status_code == 404 and client.get("/lang/..%2fmain.py").status_code in (404, 422)
+    en_keys = [k for k in d if not k.startswith("_")]
+    assert all(isinstance(d[k], str) and d[k].strip() for k in en_keys)
+    html = open("static/index.html").read() + open("static/review.html").read()
+    missing = [k for k in ("Generate options", "Send comment", "I prefer this one", "Save branding") if k not in html]
+    assert not missing                                                         # the keys we translate still exist in the pages
+
+
+def test_admin_plan_editor_validates_and_applies(monkeypatch, tmp_path):
+    import json
+    from app import accounts
+    c, main = _accounts_client(monkeypatch, tmp_path)
+    monkeypatch.setattr(main, "ADMIN_EMAILS", {"boss@b.co"})
+    ha, hb = _signup(c, "boss@b.co"), _signup(c, "user@b.co")
+    assert c.get("/api/admin/plans", headers=hb).status_code == 403 and c.post("/api/admin/plans", headers=hb, data={"plans": "{}"}).status_code == 403
+    cur = c.get("/api/admin/plans", headers=ha).json()["plans"]; assert cur["free"]["units"] == 15
+    new = {"free": {"label": "Free", "units": 5, "price": "0"}, "gold": {"label": "Gold", "units": 50, "price": "Rs 999/mo", "stripe_price": "price_abc"}}
+    assert c.post("/api/admin/plans", headers=ha, data={"plans": json.dumps(new)}).status_code == 200
+    me = c.get("/api/me", headers=hb).json()
+    assert me["limit"] == 5 and set(me["plans"]) == {"free", "gold"} and "stripe_price" not in me["plans"]["gold"] and me["plans"]["gold"]["price"] == "Rs 999/mo"
+    assert c.post("/api/admin/plan", headers=ha, data={"email": "user@b.co", "plan": "gold"}).status_code == 200
+    assert c.get("/api/me", headers=hb).json()["limit"] == 50
+    for bad in ({"gold": {"units": 1}}, {"free": {"units": -3}}, {"free": {"units": "abc"}}, {"Free": {"units": 1}, "free": {"units": 1}}, [1]):
+        assert c.post("/api/admin/plans", headers=ha, data={"plans": json.dumps(bad)}).status_code == 400
+    assert c.post("/api/admin/plans", headers=ha, data={"plans": "not json"}).status_code == 400
+    assert accounts.plans()["gold"]["units"] == 50                                            # bad saves did not change anything
