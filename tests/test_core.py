@@ -1430,6 +1430,39 @@ def test_compare_png_and_pdf_branded(client, render):
     client.post("/api/brand", data={"company": "", "footer": "", "accent": ""})                 # leave the shared test folder as we found it
 
 
+def test_branding_profiles_link_base_and_video_logo(client, render):
+    import io, json
+    from PIL import Image
+    client.post("/api/brand", data={"company": "Base Studio", "accent": "#112233"})
+    logo = io.BytesIO(); Image.new("RGBA", (400, 200), (10, 200, 10, 255)).save(logo, "PNG")
+    r = client.post("/api/brand", data={"profile": "Acme Homes", "profile_name": "Acme Homes", "company": "Acme", "accent": "#aa2200",
+                                        "link_base": "https://reviews.acme.example/"}, files={"logo": ("l.png", logo.getvalue(), "image/png")})
+    b = r.json(); assert r.status_code == 200 and b["company"] == "Acme" and b["has_logo"] and b["link_base"] == "https://reviews.acme.example"
+    assert client.get("/api/brand").json()["company"] == "Base Studio" and not client.get("/api/brand").json()["has_logo"]          # default untouched
+    assert [p["id"] for p in client.get("/api/brand/profiles").json()["profiles"]] == ["", "acme-homes"]
+    assert client.get("/api/brand/logo", params={"profile": "acme-homes"}).status_code == 200 and client.get("/api/brand/logo").status_code == 404
+    # unsafe link addresses are dropped
+    bad = client.post("/api/brand", data={"profile": "acme-homes", "company": "Acme", "link_base": "javascript:alert(1)"}).json()
+    assert bad["link_base"] == ""
+    client.post("/api/brand", data={"profile": "acme-homes", "company": "Acme", "accent": "#aa2200", "link_base": "https://reviews.acme.example"})
+    src = render["options"][0]["url"]
+    tok = client.post("/api/review/", data={"options": json.dumps([{"url": src, "label": "A"}]), "profile": "acme-homes"}).json()["token"]
+    pb = client.get(f"/api/review/{tok}").json()["brand"]
+    assert pb["company"] == "Acme" and pb["accent"] == "#aa2200" and pb["link_base"] == "https://reviews.acme.example"
+    assert client.get(pb["logo_url"]).status_code == 200
+    tok2 = client.post("/api/review/", data={"options": json.dumps([{"url": src, "label": "A"}])}).json()["token"]
+    assert client.get(f"/api/review/{tok2}").json()["brand"]["company"] == "Base Studio"
+    # video frames carry the logo
+    from app import walkthrough, brand as brandmod
+    fr = [Image.new("RGB", (640, 360), (40, 40, 40))] * 2
+    out = walkthrough.brand_frames(fr, {"accent": "#aa2200", "company": "Acme"}, Image.new("RGBA", (400, 200), (10, 200, 10, 255)))
+    assert out[0].getpixel((630, 359)) == (170, 34, 0) and out[0] != fr[0] and any(out[0].getpixel((x, 300))[1] > 120 for x in range(480, 640, 4))
+    # unknown profile name falls back; delete works, default cannot be deleted
+    assert client.delete("/api/brand/profile/acme-homes").status_code == 200 and client.delete("/api/brand/profile/default").status_code == 400
+    assert client.get(f"/api/review/{tok}").json()["brand"]["company"] == "Base Studio"
+    client.post("/api/brand", data={"company": "", "accent": ""})
+
+
 def test_language_files_are_served_and_valid(client):
     import json
     assert client.get("/i18n.js").status_code == 200

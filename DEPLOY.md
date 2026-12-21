@@ -70,3 +70,8 @@ Notes:
 
 ## Branding
 Each user (or the single shared account when accounts are off) can set a company name, tagline, contact line, footer text, accent colour and logo in the sidebar ("Branding"). They appear on the client review page (public links use the owner's branding), on the PDF sheets and deck, and in the app header. Stored in `brand/brand.json` + `brand/logo.png` inside the user's output folder. Logos are shrunk to 600x300 and limited to 4 MB.
+
+## Branding profiles, client-link address and branded video
+- **Profiles:** in *Branding* choose **New** to keep a separate logo, name, colours and footer per client or project. The chosen profile is used for review links, PDF decks and sheets, the before/after picture and the video. A review link remembers the profile it was made with.
+- **Link address:** set *Link address for client links* (https only, e.g. `https://reviews.mystudio.com`) and copied/shared links use it instead of the app address. You must point that domain at the app yourself (DNS/reverse proxy or a Vercel/Modal domain); the app does not set up the domain.
+- **Video/GIF:** tick *Put my logo on the video* to stamp the logo (or name) and an accent bar on every frame.

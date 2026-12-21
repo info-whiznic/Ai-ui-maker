@@ -140,3 +140,7 @@ Still open:
 - **Night/dusk lights** (`app/lights.py`, slider "window glow and lamps"): windows that look like glass (neutral/bluish, solid blocks) glow from inside with a soft spill on the wall; bright warm spots already in the picture bloom. Works best on flat-glass models (SketchUp: all 5 arches lit). On finished renders with reflective glass (Moliya) and small-window facades (apartment) it finds few or no panes, so little changes. Also used for the night frame of the video. Not AI: it will not invent lamps that are not there.
 - **Detection strictness** slider (default 50 % = previous behaviour) for arches (Preserve glass, `/api/detect_arches`) and gate/plate suggestions. Not strictly monotonic on every picture (arch kind auto-choice can flip): on the SketchUp crop 0-100 % gave 5,5,5,3,4 arches.
 - **Draggable boxes**: the gate/plate suggestion now shows editable boxes (move, resize), then "Paint these boxes". Checked with a scripted drag in mock mode only.
+
+- Branding profiles: the auto-review link made at the end of a Generate run uses the default branding (profile is not passed to background jobs); create the link by hand to use a profile. Link address is only stored, not verified.
+- Fixed: the branding screen's JavaScript had been dropped by an earlier edit; restored with profiles.
+- Not built: metric/imperial units (nothing in the app shows real-world sizes yet).

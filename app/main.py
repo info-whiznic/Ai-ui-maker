@@ -1063,7 +1063,8 @@ async def api_preserve(
 
 @app.post("/api/walkthrough")
 def api_walkthrough(image: UploadFile = File(None), source_id: str = Form(""), looks: str = Form("day,golden,dusk,night"),
-                    relight: float = Form(0.35), seconds: float = Form(6.0), width: int = Form(960)):
+                    relight: float = Form(0.35), seconds: float = Form(6.0), width: int = Form(960),
+                    branded: int = Form(0), profile: str = Form("")):
     """Short time-of-day clip from Preserve-exactly frames (no AI, no GPU, no usage charge). GIF always, MP4 when ffmpeg is installed."""
     from . import walkthrough
     if image is not None and image.filename:
@@ -1079,6 +1080,10 @@ def api_walkthrough(image: UploadFile = File(None), source_id: str = Form(""), l
     per = max(3, min(24, round(max(2.0, min(seconds, 20.0)) * fps / (len(wanted) if len(wanted) > 1 else 1))))
     keys = walkthrough.key_frames(src, wanted, max(0.0, min(relight, 1.0)), width)
     frames = walkthrough.build_frames(keys, per)
+    if branded:
+        _use_profile(profile)
+        br, logo = _brand_now()
+        frames = walkthrough.brand_frames(frames, br, logo)
     name = f"{sid}_walk_{uuid.uuid4().hex[:5]}"
     made = walkthrough.save(frames, OUT / name, fps)
     return {"source_id": sid, "frames": len(frames), "seconds": round(len(frames) / fps, 1), "gif": f"/outputs/{name}.gif",
@@ -1449,9 +1454,10 @@ def _compare_page(before, after, title, br, logo, sub=""):
 
 
 @app.get("/api/compare")
-def api_compare(url: str, fmt: str = "png"):
+def api_compare(url: str, fmt: str = "png", profile: str = ""):
     """Your model next to the render as one branded picture (png) or one-page PDF: easy to send or print."""
     from fastapi.responses import Response
+    _use_profile(profile)
     found = _find_options([url])
     if not found:
         raise HTTPException(404, "That result was not found in your history.")
@@ -1459,7 +1465,7 @@ def api_compare(url: str, fmt: str = "png"):
     bf = h.get("input_url") or o.get("before") or ""
     if not bf or not (OUT / Path(bf).name).is_file():
         raise HTTPException(404, "There is no 'before' picture for this result.")
-    br = brandmod.load(BRANDDIR); logo = brandmod.logo_image(BRANDDIR) if br["has_logo"] else None
+    br, logo = _brand_now()
     pg = _compare_page(Image.open(OUT / Path(bf).name), Image.open(OUT / Path(o["url"]).name), "Before / after", br, logo, o.get("label", ""))
     buf = io.BytesIO()
     if fmt == "pdf":
@@ -1469,8 +1475,9 @@ def api_compare(url: str, fmt: str = "png"):
 
 # ---------- client presentation sheet (PDF) ----------
 @app.get("/api/sheet/{job_id}/{index}")
-def sheet(job_id: str, index: int):
+def sheet(job_id: str, index: int, profile: str = ""):
     from fastapi.responses import Response
+    _use_profile(profile)
     h = next((x for x in _read_history() if x["id"] == job_id), None)
     if not h and job_id in JOBS:
         j = _own_job(job_id); h = {"settings": j["settings"], "options": j["options"], "input_url": j.get("input_url", "")}
@@ -1673,7 +1680,9 @@ def _rev_read(token):
     f = REVDIR / f"{tok}.json"
     if not f.is_file() or len(Path(token).name) != 20:
         raise HTTPException(404, "This review link does not exist")
-    return json.loads(f.read_text())
+    d = json.loads(f.read_text())
+    _use_profile(d.get("profile", ""))                    # the client sees the branding this review was created with
+    return d
 
 
 def _rev_write(d):
@@ -1690,25 +1699,26 @@ def _clean_options(opts):
     return clean
 
 
-def _make_review(title, opts, input_url="", intro=""):
+def _make_review(title, opts, input_url="", intro="", profile=""):
     clean = _clean_options(opts)
     inp = Path(input_url).name if input_url else ""
     d = {"token": uuid.uuid4().hex[:20], "title": title[:120], "intro": intro[:1000], "options": clean, "versions": [],
-         "input": inp if inp and (OUT / inp).is_file() else "", "comments": [], "votes": {}, "created": time.time()}
+         "input": inp if inp and (OUT / inp).is_file() else "", "comments": [], "votes": {}, "created": time.time(), "profile": brandmod.slug(profile)}
     _rev_write(d)
     (REVINDEX / d["token"]).write_text(CURRENT_USER.get())
     return {"token": d["token"], "url": f"/review/{d['token']}"}
 
 
 @app.post("/api/review/")
-async def review_create(title: str = Form("Facade concepts"), options: str = Form(...), input_url: str = Form(""), intro: str = Form("")):
+async def review_create(title: str = Form("Facade concepts"), options: str = Form(...), input_url: str = Form(""), intro: str = Form(""), profile: str = Form("")):
     """options: JSON list of {url,label}. Creates an unguessable link a client can open without the password."""
     try:
         opts = json.loads(options)
         assert isinstance(opts, list) and 1 <= len(opts) <= 12
     except Exception:
         raise HTTPException(400, "Send 1-12 options as JSON")
-    return _make_review(title, opts, input_url, intro)
+    _use_profile(profile)
+    return _make_review(title, opts, input_url, intro, BRAND_PROFILE.get())
 
 
 def _rev_version(d, v):
@@ -1720,31 +1730,65 @@ def _rev_version(d, v):
 
 
 BRANDDIR = UserPath(OUT_ROOT, "brand")
+import contextvars as _cv
+BRAND_PROFILE = _cv.ContextVar("brand_profile", default="")      # which branding profile this request uses ("" = the default one)
+
+
+def _brand_now():
+    pr = BRAND_PROFILE.get()
+    br = brandmod.load(BRANDDIR, pr)
+    return br, (brandmod.logo_image(BRANDDIR, pr) if br["has_logo"] else None)
+
+
+def _use_profile(profile):
+    """Pick a saved branding profile for this request; an unknown name falls back to the default branding."""
+    sl = brandmod.slug(profile)
+    if sl and sl != "default" and not (brandmod.logo_path(BRANDDIR, sl).with_suffix(".json")).is_file():
+        sl = ""
+    BRAND_PROFILE.set(sl)
 
 
 @app.get("/api/brand")
-def api_brand_get():
-    return brandmod.load(BRANDDIR)
+def api_brand_get(profile: str = ""):
+    return brandmod.load(BRANDDIR, profile)
+
+
+@app.get("/api/brand/profiles")
+def api_brand_profiles():
+    return {"profiles": [{"id": "", "name": "Default"}] + brandmod.list_profiles(BRANDDIR)}
 
 
 @app.post("/api/brand")
 async def api_brand_set(company: str = Form(""), tagline: str = Form(""), accent: str = Form(""), contact: str = Form(""), footer: str = Form(""),
+                        link_base: str = Form(""), profile: str = Form(""), profile_name: str = Form(""),
                         logo: UploadFile = File(None), remove_logo: int = Form(0)):
     data = await logo.read() if logo is not None and logo.filename else None
     if data and len(data) > 4 * 1024 * 1024:
         raise HTTPException(413, "Logo is too large (max 4 MB).")
+    if profile and not brandmod.slug(profile):
+        raise HTTPException(400, "Give the profile a name (letters or digits).")
+    n = len(brandmod.list_profiles(BRANDDIR))
+    if brandmod.slug(profile) not in ("", "default") and n >= 20 and not any(p["id"] == brandmod.slug(profile) for p in brandmod.list_profiles(BRANDDIR)):
+        raise HTTPException(400, "At most 20 branding profiles.")
     try:
-        return brandmod.save(BRANDDIR, {"company": company, "tagline": tagline, "accent": accent, "contact": contact, "footer": footer},
-                             data, bool(remove_logo))
+        return brandmod.save(BRANDDIR, {"company": company, "tagline": tagline, "accent": accent, "contact": contact, "footer": footer, "link_base": link_base,
+                                        "name": profile_name or profile}, data, bool(remove_logo), profile)
     except HTTPException:
         raise
     except Exception:
         raise HTTPException(400, "The logo could not be read as a picture (use PNG, JPG or WebP).")
 
 
+@app.delete("/api/brand/profile/{profile}")
+def api_brand_profile_delete(profile: str):
+    if not brandmod.delete_profile(BRANDDIR, profile):
+        raise HTTPException(400, "The default branding cannot be deleted.")
+    return {"ok": True}
+
+
 @app.get("/api/brand/logo")
-def api_brand_logo():
-    f = BRANDDIR / "logo.png"
+def api_brand_logo(profile: str = ""):
+    f = brandmod.logo_path(BRANDDIR, profile)
     if not f.is_file():
         raise HTTPException(404, "No logo")
     return FileResponse(f, media_type="image/png", headers={"Cache-Control": "no-cache"})
@@ -1752,8 +1796,8 @@ def api_brand_logo():
 
 @app.get("/api/review/{token}/logo")
 def review_logo(token: str):
-    _rev_read(token)                         # also switches to the owner's folder for this public request
-    f = BRANDDIR / "logo.png"
+    _rev_read(token)                         # also switches to the owner's folder (and branding profile) for this public request
+    f = brandmod.logo_path(BRANDDIR, BRAND_PROFILE.get())
     if not f.is_file():
         raise HTTPException(404, "No logo")
     return FileResponse(f, media_type="image/png", headers={"Cache-Control": "no-cache"})
@@ -1766,8 +1810,8 @@ def review_page(token: str):
 
 
 def _public_brand(token):
-    b = brandmod.load(BRANDDIR)
-    return {"company": b["company"], "tagline": b["tagline"], "accent": b["accent"], "contact": b["contact"], "footer": b["footer"],
+    b = brandmod.load(BRANDDIR, BRAND_PROFILE.get())
+    return {"company": b["company"], "tagline": b["tagline"], "accent": b["accent"], "contact": b["contact"], "footer": b["footer"], "link_base": b["link_base"],
             "logo_url": f"/api/review/{token}/logo" if b["has_logo"] else ""}
 
 
@@ -1930,7 +1974,7 @@ def _brand_header(pg, br, logo, fnt):
 def _sheet_page(h, o):
     from PIL import ImageDraw, ImageFont
     W, H = 1754, 1240
-    br = brandmod.load(BRANDDIR); logo = brandmod.logo_image(BRANDDIR) if br["has_logo"] else None
+    br, logo = _brand_now()
     pg = Image.new("RGB", (W, H), "white"); d = ImageDraw.Draw(pg)
     def font(sz):
         for f in ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"):
@@ -1988,7 +2032,7 @@ def _deck_pages(pairs, title):
             return ImageFont.truetype("DejaVuSans.ttf", sz)
         except Exception:
             return ImageFont.load_default()
-    br = brandmod.load(BRANDDIR); logo = brandmod.logo_image(BRANDDIR) if br["has_logo"] else None; acc = brandmod.rgb(br["accent"])
+    br, logo = _brand_now(); acc = brandmod.rgb(br["accent"])
     cover = Image.new("RGB", (W, H), (24, 26, 31)); d = ImageDraw.Draw(cover)
     d.rectangle((0, 0, W, 14), fill=acc)
     d.text((100, 480), title[:60], fill=(240, 240, 240), font=font(72)); d.text((100, 590), f"{len(pairs)} concept option(s)", fill=brandmod.on_dark(acc), font=font(32))
@@ -2015,13 +2059,14 @@ def _deck_pages(pairs, title):
 
 
 @app.post("/api/deck")
-async def api_deck(urls: str = Form(...), title: str = Form("Facade concepts")):
+async def api_deck(urls: str = Form(...), title: str = Form("Facade concepts"), profile: str = Form("")):
     """Multi-page PDF: cover, one page per option (render, model, palette, materials, scores), summary."""
     from fastapi.responses import Response
     try:
         ul = json.loads(urls); assert isinstance(ul, list) and 1 <= len(ul) <= 12
     except Exception:
         raise HTTPException(400, "Send 1-12 image urls as JSON")
+    _use_profile(profile)
     found = _find_options(ul)
     if not found:
         raise HTTPException(404, "Those renders were not found in the history")
