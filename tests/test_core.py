@@ -866,3 +866,21 @@ def test_generate_accepts_keep_colors_and_reports_layout():
         time.sleep(0.2)
     assert j["status"] == "done" and j["options"][0]["layout"] is not None
     assert "sec_per_step" in c.get("/api/config").json()
+
+
+def test_glass_lock_wood_arches_become_glass():
+    import numpy as np
+    from PIL import Image
+    from app import finish
+    im = Image.new("RGB", (400, 400), (235, 190, 130)); a = np.array(im)
+    for x in (80, 170, 260):                       # three brown wooden arches
+        a[finish.pointed_arch((400, 400), x, x + 60, 120, 190, 330) > 0] = (95, 55, 35)
+    wood = Image.fromarray(a)
+    hulls = finish._wood_in_openings(wood, [(80, 120, 60, 210), (170, 120, 60, 210), (260, 120, 60, 210)])
+    assert len(hulls) == 3
+    out = wood
+    for h in hulls:
+        out = finish.dark_glass(out, h)
+    c = np.array(out)[260, 110]
+    assert c.astype(int).sum() < 330 and abs(int(c[0]) - int(c[2])) < 40      # dark, blue-grey, not brown
+    assert finish.glass_lock(Image.new("RGB", (200, 200), (200, 200, 200)), Image.new("RGB", (200, 200), (200, 200, 200)))[1] == 0

@@ -156,6 +156,7 @@ h2{font-size:14px;margin:16px 0 4px;color:#9aa0ac}
 <label>Negative prompt</label><textarea id="neg"></textarea></div>
 <label title="Pulls the render's colours back toward your model's own colours (brick, gate, walls) so the style does not repaint everything">Keep my model's colours <span id="kcv">0</span>%</label><input type="range" id="kc" min="0" max="100" step="5" value="0" style="width:100%" oninput="$('kcv').textContent=this.value;estTime()">
 <label style="display:flex;gap:6px;align-items:center" title="Adds negatives: no wooden doors on windows, no pools, cars, people or stray text"><input type="checkbox" id="clean" checked> Clean result (no pools, cars, wooden-door glass)</label>
+<label style="display:flex;gap:6px;align-items:center" title="If the model has glass arches or windows and the AI paints wooden doors there, they are redrawn as dark reflective glass"><input type="checkbox" id="glk" checked> Keep glass arches as glass</label>
 <div id="est" style="font-size:12px;color:#9aa0ac;margin:4px 0"></div>
 <button id="go">Generate options</button><button id="draft" class="sec" style="width:100%;margin-top:8px" title="Fast preview: no upscale, fewer steps, one option" onclick="run(undefined,undefined,undefined,true)">Quick draft (fast preview)</button><button id="autoset" class="sec" style="width:100%;margin-top:8px" title="Combines palettes, lighting styles and your settings into 5 different looks, scores them, and makes a client link" onclick="autoSet()">Auto: 5 looks + client link</button>
 </aside>
@@ -377,7 +378,7 @@ async function run(seedOverride,promptOverride,presetsOverride,draft,extra){
  fd.append('presets',presetsOverride??[...document.querySelectorAll('#presets input:checked')].map(i=>i.value).join(','));
  fd.append('per_preset',draft?1:$('per').value);fd.append('modes',$('modes').value);fd.append('engine',$('engine').value);fd.append('custom',customJSON());fd.append('combos',[...document.querySelectorAll('#combos input:checked')].map(i=>i.value).join(','));fd.append('upscale',!draft&&$('upscale').checked?1:0);fd.append('autocrop',$('autocrop').checked?1:0);
  const rf=$('ref').files[0];if(rf&&!refId)fd.append('reference',rf);fd.append('use_ref',rf&&$('useref').checked?1:0);fd.append('ref_scale',$('rs').value);fd.append('steps',draft?Math.max(12,Math.round($('steps').value/2)):$('steps').value);
- fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);fd.append('tune',draft?1:$('tune').value);fd.append('keep_colors',($('kc').value/100));fd.append('clean',$('clean').checked?1:0);if(extra)Object.entries(extra).forEach(([k,v])=>fd.append(k,v));
+ fd.append('guidance',$('guid').value);fd.append('control_scale',$('cs').value);fd.append('seed',seedOverride??$('seed').value);fd.append('tune',draft?1:$('tune').value);fd.append('keep_colors',($('kc').value/100));fd.append('clean',$('clean').checked?1:0);fd.append('glass_lock',$('glk').checked?1:0);if(extra)Object.entries(extra).forEach(([k,v])=>fd.append(k,v));
  await addRegions(fd);$('go').disabled=true;$('out').innerHTML='';$('maps').innerHTML='';
  try{const r=await fetch('/api/generate',{method:'POST',body:fd});if(!r.ok)throw new Error(await r.text());
   const d=await r.json();sourceId=d.source_id;if($('ref').files[0])refId=true;await track(d.job_id)}

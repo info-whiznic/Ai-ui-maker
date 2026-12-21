@@ -475,3 +475,79 @@ def restore_from_original(out, src, mask, feather=3):
     if feather:
         m = m.filter(ImageFilter.GaussianBlur(feather))
     return Image.composite(s, out, m)
+
+
+def _glass_like(src, boxes, kind):
+    """Extra openings in the INPUT that look like the detected glass (same colour, tall, in the same band), so arches the
+    template matcher missed (partly hidden, smaller) are still treated as glass. Returns masks in src size."""
+    a = np.array(src.convert("RGB")); H, W = a.shape[:2]
+    lab = cv2.cvtColor(a, cv2.COLOR_RGB2LAB).astype(np.float32)
+    ms = arch_masks(src, boxes, kind)
+    inside = np.zeros((H, W), bool)
+    for m in ms: inside |= m > 0
+    if inside.sum() < 50: return []
+    med = np.median(lab[inside], 0); sd = lab[inside].std(0) + 6
+    y0 = min(b[1] for b in boxes); y1 = max(b[1] + b[3] for b in boxes)
+    bw = float(np.median([b[2] for b in boxes]))
+    x0 = max(0, int(min(b[0] for b in boxes) - 2.2 * bw)); x1 = min(W, int(max(b[0] + b[2] for b in boxes) + 2.2 * bw))
+    d = np.abs(lab - med) / sd
+    cand = (d[..., 1:].max(2) < 2.2) & (np.abs(lab[..., 0] - med[0]) < 55)
+    band = np.zeros((H, W), bool); band[y0:y1, x0:x1] = True
+    cand = (cand & band & ~inside).astype(np.uint8)
+    cand = cv2.morphologyEx(cand, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    cand = cv2.morphologyEx(cand, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    n, lbl, st, _ = cv2.connectedComponentsWithStats(cand, connectivity=8); out = []
+    ref_area = np.median([b[2] * b[3] for b in boxes])
+    for k in range(1, n):
+        x, y, w, h, ar = st[k]
+        if h < 1.5 * w or ar < 0.25 * ref_area or ar > 1.2 * ref_area or w > 1.3 * bw: continue
+        out.append(((lbl == k)).astype(np.uint8))
+    return out
+
+
+def _wood_in_openings(out, boxes):
+    """Pixels inside the arch band that look like brown wood (dark, warm), grouped into one hull per opening.
+    Follows what was actually drawn, so it stays aligned even when the render shifts the arches a little."""
+    a = np.array(out.convert("RGB")); H, W = a.shape[:2]
+    lab = cv2.cvtColor(a, cv2.COLOR_RGB2LAB).astype(np.float32)
+    y0 = int(max(0, min(b[1] for b in boxes) - 0.05 * H)); y1 = int(min(H, max(b[1] + 1.12 * b[3] for b in boxes)))
+    bw = float(np.median([b[2] for b in boxes]))
+    x0 = int(max(0, min(b[0] for b in boxes) - 0.8 * bw)); x1 = int(min(W, max(b[0] + b[2] for b in boxes) + 0.8 * bw))
+    wood = (lab[..., 0] < 125) & (lab[..., 1] - 128 > 6)
+    band = np.zeros((H, W), bool); band[y0:y1, x0:x1] = True
+    m = (wood & band).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((13, 13), np.uint8))
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
+    n, lbl, st, _ = cv2.connectedComponentsWithStats(m, connectivity=8); hulls = []
+    ref = np.median([b[2] * b[3] for b in boxes])
+    for k in range(1, n):
+        x, y, w, h, ar = st[k]
+        if ar < 0.2 * ref or ar > 2.0 * ref or h < 1.2 * w or w > 1.6 * bw: continue
+        comp = (lbl == k)
+        rw = comp.sum(1); rows = np.nonzero(rw >= 0.5 * rw.max())[0]          # rows where the opening is really wide (drops spill-over)
+        cols = np.nonzero(comp[rows.min():rows.max() + 1].sum(0) >= 0.25 * (rows.max() - rows.min() + 1))[0]
+        if len(cols) < 4: continue
+        cx0, cx1, ty, by = cols.min(), cols.max() + 1, y, rows.max() + 1
+        hulls.append(pointed_arch((H, W), cx0, cx1, ty, ty + 0.4 * (by - ty), by))
+    return hulls
+
+
+def glass_lock(out, src, amount=0.9):
+    """The model's glass arches must stay glass. Arches are located in the render and the INPUT; wood-coloured pixels
+    inside them (what the AI draws instead of glass) become dark reflective glass with a thin frame.
+    Returns (image, number of openings changed)."""
+    out = out.convert("RGB")
+    ro, rk = detect_arches(out, return_kind=True)
+    si, sk = detect_arches(src, return_kind=True)
+    kind = rk or sk
+    if not kind:
+        return out, 0
+    sx, sy = out.size[0] / src.size[0], out.size[1] / src.size[1]
+    boxes = list(ro) if rk == kind else []
+    for x, y, w, h in (si if sk == kind else []):
+        boxes.append((x * sx, y * sy, w * sx, h * sy))
+    hulls = _wood_in_openings(out, boxes)
+    sky = tuple(int(v) for v in np.array(out.crop((0, 0, out.size[0], max(2, out.size[1] // 12)))).reshape(-1, 3).mean(0))
+    for hl in hulls:
+        out = dark_glass(out, hl, amount=amount, sky=sky)
+    return out, len(hulls)

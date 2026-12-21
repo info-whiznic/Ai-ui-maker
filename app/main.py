@@ -142,6 +142,7 @@ async def generate(
     auto_review: int = Form(0),         # 1 = when done, publish the best options as a client review link
     review_title: str = Form("Facade concepts"),
     keep_colors: float = Form(0),       # 0-1: pull the render's colours back toward the input model's own colours
+    glass_lock: int = Form(1),          # 1 = openings that are arches/glass in the model are redrawn as glass if the AI made them wood
     clean: int = Form(1),               # 1 = extra negatives: no wooden-door glass, pools, cars, people, stray text
 ):
     if image is not None and image.filename:
@@ -198,14 +199,14 @@ async def generate(
                 "modes": ",".join(mode_list), "engine": engine, "steps": steps, "guidance": guidance,
                 "control_scale": control_scale, "seed": seed, "custom": custom, "ref_scale": ref_scale,
                 "used_reference": ref_img is not None, "regions": len(regions), "tune": tune,
-                "keep_colors": keep_colors, "clean": clean}
+                "keep_colors": keep_colors, "clean": clean, "glass_lock": glass_lock}
     eff_steps = steps or pipeline.ENGINES[engine]["steps"]
     settings["upscale"] = upscale
     job = {"id": uuid.uuid4().hex[:10], "source_id": sid, "status": "queued", "done": 0.0,
            "total": float(len(plan) * per_preset * tune * eff_steps), "options": [], "control_maps": {},
            "error": None, "cancel": False, "created": time.time(), "started": None,
            "finished": None, "settings": settings, "stage": "Waiting for GPU",
-           "input_url": f"/outputs/{sid}_crop.png", "opts": {"keep_colors": max(0.0, min(keep_colors, 1.0)), "clean": bool(clean)}}
+           "input_url": f"/outputs/{sid}_crop.png", "opts": {"keep_colors": max(0.0, min(keep_colors, 1.0)), "clean": bool(clean), "glass_lock": bool(glass_lock)}}
     JOBS[job["id"]] = job; _persist(job)
     threading.Thread(target=_run_job, daemon=True, args=(
         job, src, keys, prompt, custom_dict, combo_keys, negative, mode_list, per_preset, seed, steps, guidance,
@@ -286,6 +287,9 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
                     kc = job.get("opts", {}).get("keep_colors", 0)
                     if kc > 0:
                         im = finishmod.colour_lock(im, src, kc)
+                    glass_n = 0
+                    if job.get("opts", {}).get("glass_lock") and not pipeline.MOCK:
+                        im, glass_n = finishmod.glass_lock(im, src)
                     col, col_detail = scoring.color_score(im, ref_img, regions)
                     struct = scoring.structure_score(src, im)      # scored before upscaling (same grid as the control map)
                     lay = scoring.layout_score(src, im)
