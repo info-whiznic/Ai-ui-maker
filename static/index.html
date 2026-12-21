@@ -1,6 +1,32 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AI Facade Render Maker</title>
+<script src="/config.js"></script>
+<script>
+/* Split hosting: this page on a static host (e.g. Vercel), the GPU backend elsewhere. A service worker forwards /api, /outputs
+   and /review to APP_CONFIG.apiBase with the login token, so the rest of the page needs no changes. */
+window.APP_BASE=((window.APP_CONFIG||{}).apiBase||'').replace(/\/$/,'');
+window.APP_READY=(async()=>{
+ const base=window.APP_BASE;
+ if(base){
+  if(!('serviceWorker' in navigator)){document.addEventListener('DOMContentLoaded',()=>document.body.insertAdjacentHTML('afterbegin','<div style="background:#5a1f1f;color:#fff;padding:10px">This browser cannot connect to the render server (it needs service workers). Use a current Chrome, Edge, Firefox or Safari over https.</div>'));return}
+  const reg=await navigator.serviceWorker.register('/sw.js?base='+encodeURIComponent(base));await navigator.serviceWorker.ready;
+  if(!navigator.serviceWorker.controller){if(!sessionStorage.getItem('swReload')){sessionStorage.setItem('swReload','1');location.reload();await new Promise(()=>{})}}
+ }
+ try{const r=await fetch('/api/auth_required');const d=await r.json();
+  if(d.required&&!d.authed&&window.APP_BASE){await new Promise(res=>{document.addEventListener('DOMContentLoaded',()=>showLogin(res));if(document.readyState!=='loading')showLogin(res)})}}catch(e){}
+})();
+function showLogin(done){
+ if(document.getElementById('loginov'))return;
+ const o=document.createElement('div');o.id='loginov';o.style.cssText='position:fixed;inset:0;background:#0f1115;z-index:99999;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif';
+ o.innerHTML='<form style="background:#1b1e25;padding:28px;border-radius:12px;width:min(340px,90vw);color:#e8e8e8"><h3 style="margin:0 0 6px">AI Facade Render Maker</h3><div style="color:#9aa0ac;font-size:13px;margin-bottom:12px">Enter the password to continue.</div><input type="password" id="lpw" autofocus placeholder="Password" style="width:100%;padding:10px;border-radius:8px;border:1px solid #3a3f4b;background:#0f1115;color:#fff"><div id="lerr" style="color:#ff7b7b;font-size:13px;min-height:18px;margin:6px 0"></div><button style="width:100%;padding:10px;border:0;border-radius:8px;background:#e0a458;color:#111;font-weight:600;cursor:pointer">Sign in</button></form>';
+ document.body.appendChild(o);
+ o.querySelector('form').onsubmit=async ev=>{ev.preventDefault();const fd=new FormData();fd.append('password',document.getElementById('lpw').value);
+  try{const r=await fetch('/api/login',{method:'POST',body:fd});const d=await r.json();if(!r.ok){document.getElementById('lerr').textContent=d.detail||'Wrong password';return}
+   if(window.APP_BASE&&navigator.serviceWorker.controller){await new Promise(ok=>{navigator.serviceWorker.addEventListener('message',m=>{if(m.data&&m.data.type==='token-saved')ok()},{once:true});navigator.serviceWorker.controller.postMessage({type:'token',token:d.token})})}
+   else{localStorage.setItem('authToken',d.token)}
+   location.reload()}catch(e){document.getElementById('lerr').textContent='Cannot reach the server.'}}}
+</script>
 <style>
 *{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:#14161a;color:#e8e8ea;display:grid;grid-template-columns:340px 1fr;min-height:100vh}
 aside{padding:18px;background:#1c1f25;border-right:1px solid #2b2f38;overflow:auto}
@@ -433,7 +459,7 @@ async function track(id,tgt='out'){curJob=id;tagJob(id);$('prog').hidden=false;$
   if(['done','error','cancelled'].includes(j.status)){
    $('status').textContent=j.status==='done'?`${j.options.length} options ready. Pick one, then "Refine" to keep its composition and change the prompt.`:j.status==='cancelled'?'Cancelled.':'Error: '+j.error;
    $('pcancel').disabled=true;if(j.status==='error')$('pbar').style.background='#c0392b';else $('pbar').style.background='';
-   if(j.review){const u=location.origin+j.review;$('status').textContent+=' Client link ready: '+u;loadReviews()}
+   if(j.review){const u=(window.APP_BASE||location.origin)+j.review;$('status').textContent+=' Client link ready: '+u;loadReviews()}
    loadHist();return}
   await new Promise(r=>setTimeout(r,600))}}
 let HIST=[];async function loadHist(){HIST=await (await fetch('/api/history')).json();
@@ -541,7 +567,7 @@ function projUI(){$('proj').innerHTML='<option value="">All renders</option>'+PR
 // ---------- client review link ----------
 async function share(list,input,title){const fd=new FormData();fd.append('options',JSON.stringify(list));fd.append('input_url',input||'');fd.append('title',title||'Facade concepts');
  const r=await fetch('/api/review/',{method:'POST',body:fd});const d=await r.json();if(!r.ok)return alert(d.detail||'Could not create the link');
- const u=location.origin+d.url;try{await navigator.clipboard.writeText(u)}catch(e){}loadReviews();openModal(`<div class=top><b>Client review link</b><button class=sec onclick="closeModal()">Close</button></div><p style="max-width:480px;font-size:13px;color:#9aa0ac">Anyone with this link can view these images, vote and comment. It works without your password. Link copied if your browser allows it.</p><input type=text readonly value="${u}" onclick="this.select()" style="width:min(480px,86vw)"><p><a class=sec style="color:#e0a458" href="${d.url}" target=_blank>Open it</a></p>`)}
+ const u=(window.APP_BASE||location.origin)+d.url;try{await navigator.clipboard.writeText(u)}catch(e){}loadReviews();openModal(`<div class=top><b>Client review link</b><button class=sec onclick="closeModal()">Close</button></div><p style="max-width:480px;font-size:13px;color:#9aa0ac">Anyone with this link can view these images, vote and comment. It works without your password. Link copied if your browser allows it.</p><input type=text readonly value="${u}" onclick="this.select()" style="width:min(480px,86vw)"><p><a class=sec style="color:#e0a458" href="${d.url}" target=_blank>Open it</a></p>`)}
 function shareOne(u){const o=REG[u];if(!o)return;share([{url:u,label:o.label}],o.inp,o.label)}
 function shareFavs(){const f=Object.values(FAVS);if(!f.length)return;share(f.map(o=>({url:o.url,label:o.label})),(REG[f[0].url]||{}).inp,'Favourite concepts')}
 
@@ -563,9 +589,9 @@ async function deckFavs(){const f=Object.values(FAVS);if(!f.length)return;const 
  const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='concept_deck.pdf';a.click()}
 async function loadReviews(){const l=await (await fetch('/api/reviews')).json();if(!l.length){$('reviews').innerHTML='<span style="color:#9aa0ac">No links yet. Use Share on a result.</span>';return}
  $('reviews').innerHTML=l.map(r=>`<div class=h style="flex:none;display:block;margin:0 0 8px;font-size:13px;color:#e8e8ea"><b>${escH(r.title)}</b> · v${r.versions} · ${r.options} option(s) · ${r.comments} comment(s) · ${Object.keys(r.votes).length} vote(s)
- <button class=sec onclick="copyLink('${r.url}')">Copy link</button><button class=sec onclick="window.open('${r.url}')">Open</button><button class=sec onclick="newVersion('${r.token}')" title="Publish your current favourites as a new version on this same link">New version from favourites</button><button class=sec onclick="revoke('${r.token}')">Revoke</button>
+ <button class=sec onclick="copyLink('${r.url}')">Copy link</button><button class=sec onclick="window.open((window.APP_BASE||'')+'${r.url}')">Open</button><button class=sec onclick="newVersion('${r.token}')" title="Publish your current favourites as a new version on this same link">New version from favourites</button><button class=sec onclick="revoke('${r.token}')">Revoke</button>
  ${r.requests.map(q=>`<div style="margin:6px 0;padding:6px 8px;background:#3a2d12;border-radius:8px">Change request from <b>${escH(q.name)}</b>: “${escH(q.text)}” <button class=sec onclick="useRequest(${JSON.stringify(q.text).replace(/"/g,'&quot;')})">Use as prompt</button><button class=sec onclick="resolveReq('${r.token}',${q.index})">Mark done</button></div>`).join('')}</div>`).join('')}
-async function copyLink(u){const full=location.origin+u;try{await navigator.clipboard.writeText(full);$('status').textContent='Link copied: '+full}catch(e){prompt('Copy this link:',full)}}
+async function copyLink(u){const full=(window.APP_BASE||location.origin)+u;try{await navigator.clipboard.writeText(full);$('status').textContent='Link copied: '+full}catch(e){prompt('Copy this link:',full)}}
 async function revoke(t){if(!confirm('Revoke this link? The client will no longer be able to open it.'))return;await fetch('/api/reviews/'+t,{method:'DELETE'});loadReviews()}
 async function resolveReq(t,i){const fd=new FormData();fd.append('index',i);await fetch(`/api/reviews/${t}/resolve`,{method:'POST',body:fd});loadReviews()}
 function useRequest(txt){$('prompt').value=($('prompt').value?$('prompt').value+', ':'')+txt;window.scrollTo(0,0);$('status').textContent='The client request was added to your prompt. Adjust it, press Generate, mark your favourites, then publish a new version on the link.'}

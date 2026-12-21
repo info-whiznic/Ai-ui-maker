@@ -28,7 +28,7 @@ Scoring: **2** = done and tested · **1** = partly done / works but not proven o
 |---|---|---|---|
 | C1 | Acceptable render time | 0 on CPU, unknown on GPU | CPU: 3.5–6+ min per image. Needs a GPU box |
 | C2 | Time estimate shown | 2 | From measured s/step |
-| C3 | GPU deployment path | 1 | Dockerfile, compose, Colab notebook: never run on a real GPU |
+| C3 | GPU deployment path | 1 | Dockerfile (volume, health check), compose, Colab notebook, Vercel + GPU split (`DEPLOY.md`, tested locally): never run on a real GPU or on Vercel |
 | C4 | Queue / cancel / progress | 2 | Single GPU lock; no multi-user scaling |
 
 ## D. Product basics for customers
@@ -47,14 +47,14 @@ Scoring: **2** = done and tested · **1** = partly done / works but not proven o
 |---|---|---|---|
 | E1 | Automated tests + CI | 2 | 71 pytest tests, GitHub Actions workflow; no tests on real models |
 | E2 | Error messages, bad-input handling | 1 | Many guarded; no fuzz or load test |
-| E3 | Security review (HTTPS, auth, rate limits) | 0 | Basic password only; no rate limiting, no HTTPS setup |
+| E3 | Security review (HTTPS, auth, rate limits) | 1 | Login screen with signed tokens, login rate limit, CORS allow-list, DEPLOY.md says to use https. Still one shared password, no external security review |
 | E4 | Model licences (SD1.5 / Realistic Vision / SDXL / ControlNet) | 1 | All 13 models checked live on Hugging Face: commercial use allowed, OpenRAIL use restrictions apply (`LICENSES.md`, in-app Licences, `tools/check_licenses.py`). Still needed: customer terms of use + a lawyer's read |
 | E5 | Privacy: customer images stay on your server | 1 | True by design (no cloud calls), but no retention/delete policy |
 | E6 | Monitoring / backups | 0 | |
 | E7 | Documentation | 2 | README, ISSUES, in-app guide |
 
 ## Overall
-Items scored: 30. Points: 40 of 60 (≈ 67 %), counting E3 as 0 and C1 as 0.
+Items scored: 30. Points: 41 of 60 (≈ 68 %), counting C1 as 0.
 
 - **Ready for a demo / pilot with a few architects on a GPU machine:** yes, after one real GPU run-through.
 - **Ready to sell as a product:** no. Blockers: GPU hosting (C1/C3), model licence check (E4), accounts and security (D5, E3), real-hardware testing of SDXL / auto-tune / SketchUp scripts, and a trial with real customers' models.

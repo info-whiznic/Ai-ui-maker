@@ -1,6 +1,6 @@
 import io, json, os, random, threading, time, uuid
 from pathlib import Path
-from fastapi import FastAPI, File, Form, UploadFile, HTTPException
+from fastapi import FastAPI, File, Form, Request, UploadFile, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import numpy as np
@@ -11,8 +11,8 @@ from . import presets as presetmod
 from .presets import CLEAN_NEG, BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "outputs"
-OUT.mkdir(exist_ok=True)
+OUT = Path(os.getenv("OUTPUT_DIR") or ROOT / "outputs")      # point at a persistent volume when running in a container
+OUT.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="AI Facade Render Maker")
 JOBS = {}                     # job_id -> state (in memory)
@@ -58,30 +58,105 @@ def _cleanup_old():
             f.unlink(missing_ok=True)
 
 
+import hashlib, hmac
+TOKEN_SECRET = os.getenv("TOKEN_SECRET") or hashlib.sha256(("facade-token|" + APP_PASSWORD).encode()).hexdigest()
+TOKEN_DAYS = float(os.getenv("TOKEN_DAYS", "30"))
+CORS_ORIGINS = [o.strip().rstrip("/") for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip() and o.strip() != "*"]
+_login_hits = {}
+
+
+def make_token(days=None):
+    exp = int(time.time() + 86400 * (days or TOKEN_DAYS))
+    return f"{exp}.{hmac.new(TOKEN_SECRET.encode(), str(exp).encode(), hashlib.sha256).hexdigest()[:32]}"
+
+
+def check_token(t):
+    try:
+        exp, sig = t.split(".", 1)
+        good = hmac.new(TOKEN_SECRET.encode(), exp.encode(), hashlib.sha256).hexdigest()[:32]
+        return hmac.compare_digest(sig, good) and int(exp) > time.time()
+    except Exception:
+        return False
+
+
+def _authed(request):
+    """True when no password is set, or the request carries the password (Basic) or a valid login token (Bearer)."""
+    if not APP_PASSWORD:
+        return True
+    import base64
+    h = request.headers.get("authorization", "")
+    if h.lower().startswith("bearer "):
+        return check_token(h[7:].strip())
+    if h.lower().startswith("basic "):
+        try:
+            return hmac.compare_digest(base64.b64decode(h[6:]).decode().split(":", 1)[-1], APP_PASSWORD)
+        except Exception:
+            return False
+    return False
+
+
+PUBLIC_PATHS = ("/api/login", "/api/auth_required", "/api/health", "/config.js", "/sw.js")
+
+
 @app.middleware("http")
 async def guard(request, call_next):
     from fastapi.responses import JSONResponse, Response
-    public = request.url.path.startswith("/review/") or (request.url.path.startswith("/api/review/") and request.url.path != "/api/review/")
-    if APP_PASSWORD and not public:
-        import base64, secrets
-        ok = False
-        h = request.headers.get("authorization", "")
-        if h.lower().startswith("basic "):
-            try:
-                pw = base64.b64decode(h[6:]).decode().split(":", 1)[-1]
-                ok = secrets.compare_digest(pw, APP_PASSWORD)
-            except Exception:
-                ok = False
-        if not ok:
-            return Response("Password required", 401, headers={"WWW-Authenticate": 'Basic realm="AI Facade Render Maker"'})
+    path = request.url.path
+    public = (path.startswith("/review/") or (path.startswith("/api/review/") and path != "/api/review/")
+              or path in PUBLIC_PATHS or request.method == "OPTIONS")
+    if APP_PASSWORD and not public and not _authed(request):
+        hdr = {} if request.headers.get("origin") or request.headers.get("authorization", "").lower().startswith("bearer ") \
+            else {"WWW-Authenticate": 'Basic realm="AI Facade Render Maker"'}     # no browser popup for cross-site / token clients
+        return Response("Password required", 401, headers=hdr)
     cl = request.headers.get("content-length")
     if cl and cl.isdigit() and int(cl) > MAX_UPLOAD_MB * 1024 * 1024:
         return JSONResponse({"detail": f"Upload too large (max {MAX_UPLOAD_MB:g} MB)"}, status_code=413)
     return await call_next(request)
 
 
+if CORS_ORIGINS:        # added after `guard`, so it wraps it: preflights and 401/413 answers also carry the CORS headers
+    from fastapi.middleware.cors import CORSMiddleware
+    app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"],
+                       expose_headers=["Content-Disposition"], max_age=600)
+
+
+@app.get("/api/health")
+def api_health():
+    return {"ok": True, "mock": pipeline.MOCK}
+
+
+@app.get("/api/auth_required")
+def api_auth_required(request: Request):
+    return {"required": bool(APP_PASSWORD), "authed": _authed(request)}
+
+
+@app.post("/api/login")
+async def api_login(request: Request, password: str = Form("")):
+    """Exchange the password for a signed token (for the split deployment: page on one host, GPU backend on another)."""
+    ip = request.client.host if request.client else "?"
+    now = time.time(); hits = [t for t in _login_hits.get(ip, []) if now - t < 60]
+    if len(hits) >= 10:
+        raise HTTPException(429, "Too many attempts. Wait a minute.")
+    _login_hits[ip] = hits + [now]
+    if APP_PASSWORD and not hmac.compare_digest(password, APP_PASSWORD):
+        raise HTTPException(401, "Wrong password")
+    return {"token": make_token(), "days": TOKEN_DAYS}
+
+
 _restore_jobs(); _cleanup_old()
 app.mount("/outputs", StaticFiles(directory=OUT), name="outputs")
+
+
+@app.get("/config.js")
+def config_js():
+    """Same-origin default: the page talks to the server it came from. On a static host this file sets `apiBase`."""
+    from fastapi.responses import Response
+    return Response("window.APP_CONFIG = window.APP_CONFIG || { apiBase: \"\" };\n", media_type="application/javascript")
+
+
+@app.get("/sw.js")
+def sw_js():
+    return FileResponse(ROOT / "static" / "sw.js", media_type="application/javascript", headers={"Service-Worker-Allowed": "/"})
 
 
 @app.get("/")

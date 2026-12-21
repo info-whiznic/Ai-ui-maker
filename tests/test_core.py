@@ -1066,3 +1066,43 @@ def test_sheet_page_renders_with_new_sections():
         assert (np.array(pg)[640:940, 900:1700] < 200).any()          # text was drawn low on the right column (new sections)
     finally:
         (OUT / name).unlink(missing_ok=True)
+
+
+def test_login_token_and_guard(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    monkeypatch.setattr(main, "APP_PASSWORD", "s3cret")
+    c = TestClient(main.app)
+    assert c.get("/api/health").json()["ok"] is True                           # open for host health checks
+    assert c.get("/api/auth_required").json() == {"required": True, "authed": False}
+    assert c.get("/api/config").status_code == 401
+    r = c.get("/api/config", headers={"Origin": "https://x.vercel.app"})
+    assert r.status_code == 401 and "www-authenticate" not in {k.lower() for k in r.headers}   # no browser popup cross-site
+    assert c.post("/api/login", data={"password": "nope"}).status_code == 401
+    tok = c.post("/api/login", data={"password": "s3cret"}).json()["token"]
+    h = {"Authorization": f"Bearer {tok}"}
+    assert c.get("/api/config", headers=h).status_code == 200
+    assert c.get("/api/auth_required", headers=h).json()["authed"] is True
+    assert c.get("/api/config", headers={"Authorization": "Bearer 1.bad"}).status_code == 401
+    assert main.check_token(main.make_token(days=-1)) is False                 # expired
+    import base64
+    assert c.get("/api/config", headers={"Authorization": "Basic " + base64.b64encode(b"u:s3cret").decode()}).status_code == 200
+
+
+def test_login_rate_limit(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    monkeypatch.setattr(main, "APP_PASSWORD", "pw"); main._login_hits.clear()
+    c = TestClient(main.app)
+    codes = [c.post("/api/login", data={"password": "x"}).status_code for _ in range(12)]
+    assert codes[:10] == [401] * 10 and codes[10] == 429
+    main._login_hits.clear()
+
+
+def test_static_files_for_split_hosting():
+    c = _client()
+    assert "apiBase" in c.get("/config.js").text
+    r = c.get("/sw.js"); assert r.status_code == 200 and "Authorization" in r.text
+    import json, pathlib
+    v = json.loads((pathlib.Path(__file__).resolve().parent.parent / "vercel.json").read_text())
+    assert v["outputDirectory"] == "static" and "API_BASE" in v["buildCommand"]

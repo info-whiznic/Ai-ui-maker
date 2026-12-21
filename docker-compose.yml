@@ -4,12 +4,14 @@ services:
     ports: ["8000:8000"]
     environment:
       DEFAULT_ENGINE: sd15          # or sdxl (12GB+ VRAM)
-      APP_PASSWORD: ""              # set to require a password (any username)
+      APP_PASSWORD: ""              # set to require a password (login screen; any username for direct browser access)
+      TOKEN_SECRET: ""              # long random string: signs login tokens (keep the same across restarts / copies)
+      CORS_ORIGINS: ""              # your Vercel page, e.g. https://my-app.vercel.app  (comma separated, no *)
       MAX_UPLOAD_MB: "25"
       RETENTION_DAYS: "0"           # delete renders older than N days (0 = keep)
       # HF_TOKEN: ""                # optional, avoids Hugging Face rate limits
     volumes:
-      - outputs:/app/outputs
+      - outputs:/data/outputs
       - hf-cache:/data/hf
     deploy:
       resources:
