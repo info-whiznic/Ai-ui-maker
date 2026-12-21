@@ -9,7 +9,7 @@ NEGATIVE = ("lowres, blurry, cartoon, sketch, 3d software screenshot, wireframe,
             "distorted geometry, extra floors, warped windows, text artifacts, "
             "watermark, oversaturated, deformed")
 
-PRESETS = {
+_BUILTIN_PRESETS = {
     "reference": {
         "label": "Match reference (Moliya look)",
         "prompt": "three storey house facade at dusk, clear deep blue evening sky, tall green trees on both sides, "
@@ -94,7 +94,7 @@ STYLES = {
         "prompt": "contemporary house, mixed materials, stone cladding, timber panels, white render, cantilevered balcony, glass railing, black window frames, feature lighting",
         "negative": "ornate, traditional pitched tile roof"},
 }
-PRESETS.update(STYLES)
+_BUILTIN_PRESETS.update(STYLES)
 
 
 TEXTURES = {
@@ -272,31 +272,76 @@ LIGHTING = {
 }
 
 
-# ---------- user-made styles (saved on the server, shared by every project) ----------
+# ---------- user-made styles (saved per user on the server; shared by that user's projects) ----------
 import json as _json, re as _re
+from collections.abc import MutableMapping as _MM
 from pathlib import Path as _Path
+import contextvars as _cv
 
-CUSTOM_FILE = None            # set by main (outputs/custom_styles.json)
-BUILTIN = set(PRESETS)
+from .userdir import CURRENT_USER as _USER          # same variable the path helper uses (set per request by main)
+_CUSTOM_PATH = None                                    # fn(uid) -> Path of that user's custom_styles.json
+_custom = {}                                           # uid -> {key: preset}
+
+
+def _read_custom(uid):
+    d = {}
+    f = _CUSTOM_PATH(uid) if _CUSTOM_PATH else None
+    if f and f.is_file():
+        try:
+            for k, v in _json.loads(f.read_text()).items():
+                if k.startswith("my_") and isinstance(v, dict) and v.get("prompt"):
+                    d[k] = {"label": "My · " + str(v.get("label", k))[:40], "prompt": str(v["prompt"])[:600],
+                            "negative": str(v.get("negative", ""))[:300], "client": str(v.get("client", ""))[:40],
+                            **({"base": str(v["base"])[:400]} if v.get("base") else {})}
+        except Exception:
+            pass
+    return d
+
+
+def _mine():
+    uid = _USER.get()
+    if uid not in _custom:
+        _custom[uid] = _read_custom(uid)
+    return _custom[uid]
+
+
+class _Presets(_MM):
+    """Built-in looks plus the CURRENT user's own styles (keys 'my_...'). Behaves like a dict."""
+    def __init__(self, builtin): self._b = builtin
+    def __getitem__(self, k):
+        m = _mine()
+        if k in m: return m[k]
+        return self._b[k]
+    def __setitem__(self, k, v):
+        if not k.startswith("my_"): raise KeyError("built-in looks cannot be changed")
+        _mine()[k] = v
+    def __delitem__(self, k): del _mine()[k]
+    def __iter__(self):
+        yield from self._b
+        yield from list(_mine())
+    def __len__(self): return len(self._b) + len(_mine())
+    def __contains__(self, k): return k in self._b or k in _mine()
+
+
+PRESETS = _Presets(_BUILTIN_PRESETS)
+BUILTIN = set(_BUILTIN_PRESETS)
+
+
+def configure(path_fn):
+    """path_fn(uid) -> Path of the custom styles file for that user ('' = the shared, no-login folder)."""
+    global _CUSTOM_PATH
+    _CUSTOM_PATH = path_fn; _custom.clear()
 
 
 def load_custom(path):
-    """Read saved styles and add them to PRESETS (ids start with 'my_')."""
-    global CUSTOM_FILE
-    CUSTOM_FILE = _Path(path)
-    for k in [k for k in PRESETS if k.startswith("my_")]: PRESETS.pop(k)
-    if CUSTOM_FILE.is_file():
-        try:
-            for k, v in _json.loads(CUSTOM_FILE.read_text()).items():
-                if k.startswith("my_") and isinstance(v, dict) and v.get("prompt"):
-                    PRESETS[k] = {"label": "My · " + str(v.get("label", k))[:40], "prompt": str(v["prompt"])[:600],
-                                  "negative": str(v.get("negative", ""))[:300], "client": str(v.get("client", ""))[:40], **({"base": str(v["base"])[:400]} if v.get("base") else {})}
-        except Exception:
-            pass
+    """Single-folder setup (tests/legacy): one shared styles file."""
+    configure(lambda uid, _p=_Path(path): _p)
 
 
 def save_custom():
-    CUSTOM_FILE.write_text(_json.dumps({k: {**v, "label": v["label"][5:]} for k, v in PRESETS.items() if k.startswith("my_")}))
+    f = _CUSTOM_PATH(_USER.get())
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(_json.dumps({k: {**v, "label": v["label"][5:]} for k, v in _mine().items()}))
 
 
 def add_custom(label, prompt, negative="", replace_base=True, client=""):

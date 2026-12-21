@@ -31,6 +31,77 @@ ENGINES = {
 _pipes = {}
 _depth_estimator = None
 
+# ---- GPU slots: one job per GPU at a time; several GPUs run several jobs in parallel ----
+import contextlib, queue, threading as _threading
+_tl = _threading.local()
+_slots = None
+_slots_lock = _threading.Lock()
+
+
+def device_ids():
+    """GPU ids to schedule on: GPU_DEVICES="0,1", else every CUDA GPU (max GPU_MAX), else one CPU/GPU-less slot [None].
+    In MOCK mode MOCK_SLOTS (default 1) fake slots exist so the scheduling can be tested."""
+    env = os.getenv("GPU_DEVICES", "").strip()
+    if env:
+        return [int(x) for x in env.split(",") if x.strip().isdigit()] or [None]
+    if MOCK:
+        return list(range(max(1, int(os.getenv("MOCK_SLOTS", "1")))))
+    try:
+        import torch
+        n = torch.cuda.device_count() if torch.cuda.is_available() else 0
+        return list(range(min(n, int(os.getenv("GPU_MAX", "8"))))) or [None]
+    except Exception:
+        return [None]
+
+
+def _get_slots():
+    global _slots
+    with _slots_lock:
+        if _slots is None:
+            _slots = queue.Queue()
+            for d in device_ids():
+                _slots.put(d)
+        return _slots
+
+
+def reset_slots():
+    global _slots
+    with _slots_lock:
+        _slots = None
+
+
+@contextlib.contextmanager
+def device_slot():
+    """Wait for a free GPU, run on it, give it back. Inside, current_dev() says which one."""
+    q = _get_slots(); d = q.get()
+    _tl.dev = d
+    try:
+        yield d
+    finally:
+        _tl.dev = None
+        q.put(d)
+
+
+def current_dev():
+    return getattr(_tl, "dev", None)
+
+
+def _offload(pipe):
+    d = current_dev()
+    if d is None:
+        pipe.enable_model_cpu_offload()
+    else:
+        try:
+            pipe.enable_model_cpu_offload(gpu_id=d)
+        except TypeError:
+            pipe.enable_model_cpu_offload(device=f"cuda:{d}")
+
+
+def _drop_device(cache):
+    d = current_dev()
+    for k in [k for k in cache if k[0] == d]:
+        del cache[k]
+
 
 def fit(img: Image.Image, max_side: int = 768) -> Image.Image:
     """Resize to a multiple of 8 so SD accepts it."""
@@ -77,7 +148,7 @@ def depth_map(img: Image.Image) -> Image.Image:
 
 
 def _get_pipe(engine, modes, use_ref=False):
-    key = (engine, tuple(modes), use_ref)
+    key = (current_dev(), engine, tuple(modes), use_ref)
     if key in _pipes:
         return _pipes[key]
     import torch
@@ -97,10 +168,10 @@ def _get_pipe(engine, modes, use_ref=False):
     if use_ref:  # reference-image adapter (IP-Adapter) must load before CPU offload
         pipe.load_ip_adapter("h94/IP-Adapter", subfolder=cfg["ip_sub"], weight_name=cfg["ip_weight"])
     if cuda:
-        pipe.enable_model_cpu_offload()
+        _offload(pipe)
         if engine == "sdxl":
             pipe.enable_vae_tiling()
-    _pipes.clear()  # keep only one pipeline in memory
+    _drop_device(_pipes)  # keep only one pipeline in memory per GPU
     _pipes[key] = pipe
     return pipe
 
@@ -208,11 +279,12 @@ def upscale(img: Image.Image, tile=256, pad=16) -> Image.Image:
         return img.resize((img.width * 2, img.height * 2), Image.LANCZOS)
     import torch
     from transformers import Swin2SRForImageSuperResolution, Swin2SRImageProcessor
-    if not _sr:
-        dev = "cuda" if torch.cuda.is_available() else "cpu"
-        _sr.update(proc=Swin2SRImageProcessor.from_pretrained(SR_MODEL), dev=dev,
-                   model=Swin2SRForImageSuperResolution.from_pretrained(SR_MODEL).eval().to(dev))
-    proc, model, dev = _sr["proc"], _sr["model"], _sr["dev"]
+    gd = current_dev()
+    if gd not in _sr:
+        dev = (f"cuda:{gd}" if gd is not None else "cuda") if torch.cuda.is_available() else "cpu"
+        _sr[gd] = dict(proc=Swin2SRImageProcessor.from_pretrained(SR_MODEL), dev=dev,
+                       model=Swin2SRForImageSuperResolution.from_pretrained(SR_MODEL).eval().to(dev))
+    proc, model, dev = _sr[gd]["proc"], _sr[gd]["model"], _sr[gd]["dev"]
     sc = model.config.upscale
     img = img.convert("RGB")
     W, H = img.size
@@ -235,8 +307,9 @@ _inp = {}
 
 
 def _get_inpaint_pipe(engine):
-    if engine in _inp:
-        return _inp[engine]
+    ikey = (current_dev(), engine)
+    if ikey in _inp:
+        return _inp[ikey]
     import torch
     from diffusers import AutoPipelineForInpainting
     cuda = torch.cuda.is_available()
@@ -248,9 +321,9 @@ def _get_inpaint_pipe(engine):
     if hasattr(pipe, "safety_checker"):
         pipe.safety_checker = None
     if cuda:
-        pipe.enable_model_cpu_offload()
-    _inp.clear(); _pipes.clear()   # one big model in memory at a time
-    _inp[engine] = pipe
+        _offload(pipe)
+    _drop_device(_inp); _drop_device(_pipes)   # one big model in memory at a time, per GPU
+    _inp[ikey] = pipe
     return pipe
 
 

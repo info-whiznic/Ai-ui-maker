@@ -6,25 +6,34 @@ from fastapi.staticfiles import StaticFiles
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-from . import protect as protectmod, preserve as preservemod, edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
+from . import accounts, terms, protect as protectmod, preserve as preservemod, edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
 from . import presets as presetmod
 from .presets import CLEAN_NEG, BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = Path(os.getenv("OUTPUT_DIR") or ROOT / "outputs")      # point at a persistent volume when running in a container
-OUT.mkdir(parents=True, exist_ok=True)
+OUT_ROOT = Path(os.getenv("OUTPUT_DIR") or ROOT / "outputs")  # point at a persistent volume when running in a container
+OUT_ROOT.mkdir(parents=True, exist_ok=True)
+from .userdir import CURRENT_USER, UserPath, all_user_dirs, user_base
+OUT = UserPath(OUT_ROOT)      # the signed-in user's own folder (the shared folder when nobody is signed in)
 
 app = FastAPI(title="AI Facade Render Maker")
 JOBS = {}                     # job_id -> state (in memory)
-GPU_LOCK = threading.Lock()   # one render at a time; extra jobs wait as "queued"
-HISTORY = OUT / "history.json"
+# one job per GPU at a time (pipeline.device_slot); extra jobs wait as "queued"
+HISTORY = UserPath(OUT_ROOT, "history.json", leaf=True)
 _hist_lock = threading.Lock()
-JOBDIR = OUT / "jobs"; JOBDIR.mkdir(exist_ok=True)
-LIBDIR = OUT / "library"; LIBDIR.mkdir(exist_ok=True)
-presetmod.load_custom(OUT / "custom_styles.json")
+JOBDIR = UserPath(OUT_ROOT, "jobs")
+LIBDIR = UserPath(OUT_ROOT, "library")
+presetmod.configure(lambda uid: user_base(OUT_ROOT, uid) / "custom_styles.json")
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")                 # set to require a password (HTTP Basic, any username)
 MAX_UPLOAD_MB = float(os.getenv("MAX_UPLOAD_MB", "25"))
 RETENTION_DAYS = float(os.getenv("RETENTION_DAYS", "0"))     # 0 = keep everything
+
+
+def _spawn(fn, args):
+    """Run a background job in a thread that keeps the signed-in user's folder."""
+    import contextvars
+    ctx = contextvars.copy_context()
+    threading.Thread(target=ctx.run, args=(fn, *args), daemon=True).start()
 
 
 def _persist(job):
@@ -36,26 +45,30 @@ def _persist(job):
 
 
 def _restore_jobs():
-    files = sorted(JOBDIR.glob("*.json"), key=lambda f: f.stat().st_mtime)[-100:]
-    for f in files:
-        try:
-            j = json.loads(f.read_text())
-        except Exception:
+    for d in all_user_dirs(OUT_ROOT):
+        jd = d / "jobs"
+        if not jd.is_dir():
             continue
-        if j.get("status") in ("queued", "running"):        # the server died mid-job
-            j["status"], j["stage"], j["error"] = "error", "Interrupted", "Interrupted by a server restart. Run it again."
-            j["finished"] = time.time()
-        j["cancel"] = False
-        JOBS[j["id"]] = j
+        for f in sorted(jd.glob("*.json"), key=lambda f: f.stat().st_mtime)[-100:]:
+            try:
+                j = json.loads(f.read_text())
+            except Exception:
+                continue
+            if j.get("status") in ("queued", "running"):        # the server died mid-job
+                j["status"], j["stage"], j["error"] = "error", "Interrupted", "Interrupted by a server restart. Run it again."
+                j["finished"] = time.time()
+            j["cancel"] = False
+            JOBS[j["id"]] = j
 
 
 def _cleanup_old():
     if RETENTION_DAYS <= 0:
         return
     cutoff = time.time() - RETENTION_DAYS * 86400
-    for f in OUT.iterdir():
-        if f.is_file() and f.name != "history.json" and f.suffix in (".png", ".jpg") and f.stat().st_mtime < cutoff:
-            f.unlink(missing_ok=True)
+    for d in all_user_dirs(OUT_ROOT):
+        for f in d.iterdir():
+            if f.is_file() and f.name != "history.json" and f.suffix in (".png", ".jpg") and f.stat().st_mtime < cutoff:
+                f.unlink(missing_ok=True)
 
 
 import hashlib, hmac
@@ -95,7 +108,42 @@ def _authed(request):
     return False
 
 
-PUBLIC_PATHS = ("/api/login", "/api/auth_required", "/api/health", "/config.js", "/sw.js")
+ACCOUNTS_ON = os.getenv("ACCOUNTS", "0") == "1"
+ALLOW_SIGNUP = os.getenv("ALLOW_SIGNUP", "1") == "1"
+ADMIN_EMAILS = {e.strip().lower() for e in os.getenv("ADMIN_EMAILS", "").split(",") if e.strip()}
+ACC = accounts.Accounts(OUT_ROOT / "accounts.db") if ACCOUNTS_ON else None      # tests may set this
+_basic_cache = {}
+
+
+def _identify(request):
+    """(authenticated, user id). With accounts the id picks the user's own folder; otherwise it is '' (shared folder)."""
+    if ACC is not None:
+        h = request.headers.get("authorization", "")
+        uid = None
+        if h.lower().startswith("bearer "):
+            uid = accounts.read_user_token(TOKEN_SECRET, h[7:].strip())
+        elif h.lower().startswith("basic "):
+            try:
+                import base64
+                em, pw = base64.b64decode(h[6:]).decode().split(":", 1)
+                key = hashlib.sha256(f"{em}|{pw}".encode()).hexdigest()
+                hit = _basic_cache.get(key)
+                if hit and hit[1] > time.time():
+                    uid = hit[0]
+                else:
+                    uid = ACC.authenticate(em, pw)
+                    if uid: _basic_cache[key] = (uid, time.time() + 60)
+            except Exception:
+                uid = None
+        if uid is None and request.cookies.get("facade_session"):
+            uid = accounts.read_user_token(TOKEN_SECRET, request.cookies["facade_session"])
+        if uid and ACC.get(uid) and not ACC.get(uid)["disabled"]:
+            return True, uid
+        return False, ""
+    return _authed(request), ""
+
+
+PUBLIC_PATHS = ("/api/login", "/api/signup", "/api/auth_required", "/api/health", "/config.js", "/sw.js", "/terms", "/api/billing/webhook")
 
 
 @app.middleware("http")
@@ -103,11 +151,13 @@ async def guard(request, call_next):
     from fastapi.responses import JSONResponse, Response
     path = request.url.path
     public = (path.startswith("/review/") or (path.startswith("/api/review/") and path != "/api/review/")
-              or path in PUBLIC_PATHS or request.method == "OPTIONS")
-    if APP_PASSWORD and not public and not _authed(request):
-        hdr = {} if request.headers.get("origin") or request.headers.get("authorization", "").lower().startswith("bearer ") \
-            else {"WWW-Authenticate": 'Basic realm="AI Facade Render Maker"'}     # no browser popup for cross-site / token clients
-        return Response("Password required", 401, headers=hdr)
+              or path in PUBLIC_PATHS or request.method == "OPTIONS" or (ACC is not None and path == "/"))
+    ok, uid = _identify(request)
+    CURRENT_USER.set(uid)
+    if not public and not ok:
+        hdr = {} if (ACC is not None or request.headers.get("origin") or request.headers.get("authorization", "").lower().startswith("bearer ")) \
+            else {"WWW-Authenticate": 'Basic realm="AI Facade Render Maker"'}     # no browser popup for cross-site / token / account clients
+        return Response("Sign in required", 401, headers=hdr)
     cl = request.headers.get("content-length")
     if cl and cl.isdigit() and int(cl) > MAX_UPLOAD_MB * 1024 * 1024:
         return JSONResponse({"detail": f"Upload too large (max {MAX_UPLOAD_MB:g} MB)"}, status_code=413)
@@ -122,29 +172,181 @@ if CORS_ORIGINS:        # added after `guard`, so it wraps it: preflights and 40
 
 @app.get("/api/health")
 def api_health():
-    return {"ok": True, "mock": pipeline.MOCK}
+    return {"ok": True, "mock": pipeline.MOCK, "gpus": len(pipeline.device_ids()), "queued": sum(1 for j in JOBS.values() if j.get("status") == "queued"),
+            "running": sum(1 for j in JOBS.values() if j.get("status") == "running")}
 
 
 @app.get("/api/auth_required")
 def api_auth_required(request: Request):
-    return {"required": bool(APP_PASSWORD), "authed": _authed(request)}
+    ok, _ = _identify(request)
+    return {"required": bool(APP_PASSWORD) or ACC is not None, "authed": ok, "accounts": ACC is not None, "signup": ACC is not None and ALLOW_SIGNUP}
 
 
-@app.post("/api/login")
-async def api_login(request: Request, password: str = Form("")):
-    """Exchange the password for a signed token (for the split deployment: page on one host, GPU backend on another)."""
+def _rate_limit(request):
     ip = request.client.host if request.client else "?"
     now = time.time(); hits = [t for t in _login_hits.get(ip, []) if now - t < 60]
     if len(hits) >= 10:
         raise HTTPException(429, "Too many attempts. Wait a minute.")
     _login_hits[ip] = hits + [now]
+
+
+def _session_response(request, uid, extra=None):
+    from fastapi.responses import JSONResponse
+    tok = accounts.make_user_token(TOKEN_SECRET, uid, TOKEN_DAYS)
+    r = JSONResponse({"token": tok, "days": TOKEN_DAYS, **(extra or {})})
+    r.set_cookie("facade_session", tok, max_age=int(TOKEN_DAYS * 86400), httponly=True, samesite="lax", secure=request.url.scheme == "https")
+    return r
+
+
+@app.post("/api/login")
+async def api_login(request: Request, password: str = Form(""), email: str = Form("")):
+    """Password (single-password mode) or email + password (accounts) -> signed token (also set as a cookie)."""
+    _rate_limit(request)
+    if ACC is not None:
+        uid = ACC.authenticate(email, password)
+        if not uid:
+            raise HTTPException(401, "Wrong email or password")
+        return _session_response(request, uid)
     if APP_PASSWORD and not hmac.compare_digest(password, APP_PASSWORD):
         raise HTTPException(401, "Wrong password")
     return {"token": make_token(), "days": TOKEN_DAYS}
 
 
+@app.post("/api/signup")
+async def api_signup(request: Request, email: str = Form(...), password: str = Form(...), accept_terms: int = Form(0)):
+    if ACC is None or not ALLOW_SIGNUP:
+        raise HTTPException(403, "Sign-up is closed. Ask the owner for an account.")
+    _rate_limit(request)
+    try:
+        uid = ACC.create(email, password, bool(accept_terms), admin=email.strip().lower() in ADMIN_EMAILS)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return _session_response(request, uid)
+
+
+@app.post("/api/logout")
+def api_logout():
+    from fastapi.responses import JSONResponse
+    r = JSONResponse({"ok": True}); r.delete_cookie("facade_session"); return r
+
+
+@app.get("/terms")
+def terms_page():
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse(terms.terms_html(os.getenv("OPERATOR_NAME", "the service operator")))
+
+
+def _me():
+    if ACC is None or not CURRENT_USER.get():
+        return None
+    u = ACC.get(CURRENT_USER.get())
+    if not u:
+        return None
+    lim = ACC.limit(u); used = ACC.used(u["id"])
+    return {"email": u["email"], "plan": u["plan"], "plan_label": accounts.plans().get(u["plan"], {}).get("label", u["plan"]), "admin": bool(u["is_admin"]),
+            "used": round(used, 1), "limit": lim, "remaining": None if lim is None else round(max(0.0, lim - used), 1), "month": ACC.month(),
+            "plans": {k: v for k, v in accounts.plans().items()}, "billing": bool(os.getenv("STRIPE_SECRET_KEY"))}
+
+
+@app.get("/api/me")
+def api_me():
+    m = _me()
+    if m is None:
+        raise HTTPException(404, "Not using accounts")
+    return m
+
+
+def _charge(units, what="render"):
+    """Count AI images against the user's monthly plan. 402 when the allowance is used up (no-AI tools are never counted)."""
+    if ACC is None or not CURRENT_USER.get() or units <= 0:
+        return 0.0
+    ok, used, lim = ACC.can_use(CURRENT_USER.get(), units)
+    if not ok:
+        raise HTTPException(402, f"Your {ACC.get(CURRENT_USER.get())['plan']} plan allows {lim:g} AI images a month and you have used {used:g}. "
+                                 f"This {what} needs {units:g}. Upgrade your plan, or use Preserve mode (free, no AI).")
+    ACC.charge(CURRENT_USER.get(), units)
+    return float(units)
+
+
+def _refund(units):
+    if ACC is not None and CURRENT_USER.get() and units > 0:
+        ACC.refund(CURRENT_USER.get(), units)
+
+
+def _admin_only():
+    m = _me()
+    if not m or not m["admin"]:
+        raise HTTPException(403, "Admins only")
+
+
+@app.get("/api/admin/users")
+def api_admin_users():
+    _admin_only()
+    return [{**u, "used": round(ACC.used(u["id"]), 1)} for u in ACC.users()]
+
+
+@app.post("/api/admin/plan")
+def api_admin_plan(email: str = Form(...), plan: str = Form(...)):
+    _admin_only()
+    u = ACC.by_email(email)
+    if not u or plan not in accounts.plans():
+        raise HTTPException(400, "Unknown user or plan")
+    ACC.set_plan(u["id"], plan)
+    return {"ok": True}
+
+
+@app.post("/api/billing/checkout")
+def api_checkout(plan: str = Form(...)):
+    """Start a Stripe Checkout subscription. Needs STRIPE_SECRET_KEY and STRIPE_PRICE_<PLAN> (not exercised against live Stripe)."""
+    import urllib.request, urllib.parse, urllib.error
+    key = os.getenv("STRIPE_SECRET_KEY", ""); price = os.getenv("STRIPE_PRICE_" + plan.upper(), "")
+    u = ACC.get(CURRENT_USER.get()) if ACC is not None and CURRENT_USER.get() else None
+    if not u or not key or not price or plan not in accounts.plans() or plan == "free":
+        raise HTTPException(400, "Billing is not set up for this plan.")
+    base = os.getenv("PUBLIC_APP_URL", "").rstrip("/")
+    data = urllib.parse.urlencode({"mode": "subscription", "line_items[0][price]": price, "line_items[0][quantity]": 1,
+                                   "success_url": base + "/?billing=success", "cancel_url": base + "/?billing=cancel",
+                                   "client_reference_id": u["id"], "customer_email": u["email"], "metadata[plan]": plan}).encode()
+    req = urllib.request.Request("https://api.stripe.com/v1/checkout/sessions", data=data, method="POST",
+                                 headers={"Authorization": "Bearer " + key, "Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        return {"url": json.load(urllib.request.urlopen(req, timeout=20))["url"]}
+    except urllib.error.HTTPError as e:
+        raise HTTPException(502, "Stripe refused the request: " + e.read().decode()[:200])
+    except Exception as e:
+        raise HTTPException(502, f"Could not reach Stripe: {e}")
+
+
+@app.post("/api/billing/webhook")
+async def api_stripe_webhook(request: Request):
+    secret = os.getenv("STRIPE_WEBHOOK_SECRET", "")
+    body = await request.body()
+    if ACC is None or not secret or not accounts.stripe_verify(body, request.headers.get("stripe-signature", ""), secret):
+        raise HTTPException(400, "Bad signature")
+    ev = json.loads(body); obj = (ev.get("data") or {}).get("object") or {}
+    if ev.get("type") == "checkout.session.completed" and obj.get("client_reference_id"):
+        plan = (obj.get("metadata") or {}).get("plan", "")
+        if plan in accounts.plans() and ACC.get(obj["client_reference_id"]):
+            ACC.set_plan(obj["client_reference_id"], plan, obj.get("customer"))
+    elif ev.get("type") in ("customer.subscription.deleted",) and obj.get("customer"):
+        with ACC._db() as c:
+            r = c.execute("SELECT id FROM users WHERE stripe_customer=?", (obj["customer"],)).fetchone()
+        if r: ACC.set_plan(r["id"], "free")
+    return {"received": True}
+
+
 _restore_jobs(); _cleanup_old()
-app.mount("/outputs", StaticFiles(directory=OUT), name="outputs")
+
+
+@app.get("/outputs/{name:path}")
+def outputs_file(name: str):
+    """Files of the signed-in user's own folder (renders, library, materials). No path tricks."""
+    base = Path(str(OUT)).resolve()
+    f = (base / name).resolve()
+    if base not in f.parents or not f.is_file():
+        raise HTTPException(404, "Not found")
+    return FileResponse(f, headers={"Cache-Control": "private, max-age=3600"})
+
 
 
 @app.get("/config.js")
@@ -270,6 +472,7 @@ async def generate(
     else:
         plan = [(k, c) for k in keys for c in combo_keys]
 
+    charged = _charge(len(plan) * per_preset * tune, "render")
     settings = {"prompt": prompt, "negative": negative, "presets": ",".join(keys), "combos": ",".join(c for c in combo_keys if c), "per_preset": per_preset,
                 "modes": ",".join(mode_list), "engine": engine, "steps": steps, "guidance": guidance,
                 "control_scale": control_scale, "seed": seed, "custom": custom, "ref_scale": ref_scale,
@@ -279,13 +482,13 @@ async def generate(
     settings["upscale"] = upscale
     job = {"id": uuid.uuid4().hex[:10], "source_id": sid, "status": "queued", "done": 0.0,
            "total": float(len(plan) * per_preset * tune * eff_steps), "options": [], "control_maps": {},
-           "error": None, "cancel": False, "created": time.time(), "started": None,
+           "error": None, "cancel": False, "created": time.time(), "started": None, "owner": CURRENT_USER.get(), "charged": charged,
            "finished": None, "settings": settings, "stage": "Waiting for GPU",
            "input_url": f"/outputs/{sid}_crop.png", "opts": {"keep_colors": max(0.0, min(keep_colors, 1.0)), "clean": bool(clean), "glass_lock": bool(glass_lock)}}
     JOBS[job["id"]] = job; _persist(job)
-    threading.Thread(target=_run_job, daemon=True, args=(
+    _spawn(_run_job, (
         job, src, keys, prompt, custom_dict, combo_keys, negative, mode_list, per_preset, seed, steps, guidance,
-        control_scale, engine, ref_img, regions, ref_scale, upscale, tune, plan, review_title if auto_review else "")).start()
+        control_scale, engine, ref_img, regions, ref_scale, upscale, tune, plan, review_title if auto_review else ""))
     return {"job_id": job["id"], "source_id": sid}
 
 
@@ -333,7 +536,7 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
         job["done"] = min(job["done"] + n, job["total"])
 
     try:
-        with GPU_LOCK:
+        with pipeline.device_slot():
             if job["cancel"]:
                 raise InterruptedError("cancelled")
             job["status"], job["started"] = "running", time.time(); _persist(job)
@@ -388,6 +591,8 @@ def _run_job(job, src, keys, prompt, custom_dict, combo_keys, negative, mode_lis
     except Exception as e:  # surface model-download / CUDA errors in the UI
         job["status"], job["error"], job["stage"] = "error", f"{type(e).__name__}: {e}", "Failed"
     job["finished"] = time.time(); _persist(job)
+    if job["status"] in ("error", "cancelled") and not job["options"]:
+        _refund(job.get("charged", 0))                      # nothing was delivered: give the allowance back
     if job["options"]:
         with _hist_lock:
             hist = json.loads(HISTORY.read_text()) if HISTORY.exists() else []
@@ -408,6 +613,14 @@ def _public(job):
     return d
 
 
+def _own_job(job_id):
+    """The job, if it belongs to the signed-in user (404 otherwise: other users' jobs are invisible)."""
+    j = JOBS.get(job_id)
+    if j is None or j.get("owner", "") != CURRENT_USER.get():
+        raise HTTPException(404, "Unknown job")
+    return j
+
+
 @app.get("/api/jobs/{job_id}")
 def job_status(job_id: str):
     if job_id not in JOBS:
@@ -417,14 +630,12 @@ def job_status(job_id: str):
         return {"id": h["id"], "source_id": h.get("source_id", ""), "status": h["status"], "done": 1, "total": 1,
                 "options": h["options"], "control_maps": {}, "error": None, "settings": h["settings"],
                 "stage": "Finished", "queue_position": 0, "elapsed": h.get("seconds", 0), "from_history": True}
-    return _public(JOBS[job_id])
+    return _public(_own_job(job_id))
 
 
 @app.post("/api/jobs/{job_id}/cancel")
 def job_cancel(job_id: str):
-    if job_id not in JOBS:
-        raise HTTPException(404, "Unknown job")
-    JOBS[job_id]["cancel"] = True
+    _own_job(job_id)["cancel"] = True
     return {"ok": True}
 
 
@@ -437,11 +648,11 @@ def history():
     return _read_history()
 
 
-def _start_simple_job(settings, total, stage, work):
+def _start_simple_job(settings, total, stage, work, charged=0.0):
     """Shared runner for object edits. work(progress) -> list of (PIL image, seed, label, prompt)."""
     job = {"id": uuid.uuid4().hex[:10], "source_id": settings.get("source", ""), "status": "queued", "done": 0.0,
            "total": float(max(total, 1)), "options": [], "control_maps": {}, "error": None, "cancel": False,
-           "created": time.time(), "started": None, "finished": None, "settings": settings, "stage": "Waiting for GPU"}
+           "created": time.time(), "started": None, "owner": CURRENT_USER.get(), "charged": charged, "finished": None, "settings": settings, "stage": "Waiting for GPU"}
     JOBS[job["id"]] = job; _persist(job)
 
     def progress(n):
@@ -451,7 +662,7 @@ def _start_simple_job(settings, total, stage, work):
 
     def run():
         try:
-            with GPU_LOCK:
+            with pipeline.device_slot():
                 if job["cancel"]:
                     raise InterruptedError("cancelled")
                 job["status"], job["started"], job["stage"] = "running", time.time(), stage; _persist(job)
@@ -468,6 +679,8 @@ def _start_simple_job(settings, total, stage, work):
         except Exception as e:
             job["status"], job["error"], job["stage"] = "error", f"{type(e).__name__}: {e}", "Failed"
         job["finished"] = time.time(); _persist(job)
+        if job["status"] in ("error", "cancelled") and not job["options"]:
+            _refund(job.get("charged", 0))
         if job["options"]:
             with _hist_lock:
                 hist = _read_history()
@@ -475,7 +688,7 @@ def _start_simple_job(settings, total, stage, work):
                                 "seconds": round(job["finished"] - (job["started"] or job["finished"]), 1),
                                 "settings": job["settings"], "options": job["options"]})
                 HISTORY.write_text(json.dumps(hist[:50]))
-    threading.Thread(target=run, daemon=True).start()
+    _spawn(run, ())
     return {"job_id": job["id"]}
 
 
@@ -523,6 +736,7 @@ async def inpaint_object(
         raise HTTPException(400, "Unknown object")
     mk = await _read_mask(mask)
     variations = max(1, min(variations, 4))
+    charged = _charge(variations, "object edit")
     seeds = [seed + i if seed >= 0 else random.randint(0, 2**31 - 1) for i in range(variations)]
     prompt = object_prompt(obj, style, color, extra)
     eff = steps or pipeline.ENGINES[engine]["steps"]
@@ -534,7 +748,7 @@ async def inpaint_object(
             yield (pipeline.upscale(im) if upscale else im), sd, label, prompt
     return _start_simple_job({"kind": "inpaint", "object": obj, "style": style, "color": color, "extra": extra,
                               "engine": engine, "source": name}, variations * eff * max(0.1, min(strength, 1.0)),
-                             f"Adding {label}", work)
+                             f"Adding {label}", work, charged)
 
 
 @app.post("/api/place_object")
@@ -640,7 +854,7 @@ def build_spec(h, o, target="generic"):
 def export_spec(job_id: str, index: int, target: str = "generic"):
     h = next((x for x in _read_history() if x["id"] == job_id), None)
     if not h and job_id in JOBS:
-        j = JOBS[job_id]; h = {"settings": j["settings"], "options": j["options"]}
+        j = _own_job(job_id); h = {"settings": j["settings"], "options": j["options"]}
     if not h or not (0 <= index < len(h["options"])):
         raise HTTPException(404, "Unknown render")
     from fastapi.responses import PlainTextResponse
@@ -787,6 +1001,7 @@ async def api_preserve(
         src = src.crop(pipeline.auto_crop_box(src))
     src.save(OUT / f"{sid}_crop.png")
     wanted = [k for k in looks.split(",") if k in skymod.SKIES][:5] or ["day"]
+    charged = _charge(len(wanted) * (int(bool(ai_sky)) + int(bool(ai_trees))), "AI sky/trees") if (ai_sky or ai_trees) else 0.0
 
     def work(progress, job):
         for k in wanted:
@@ -812,7 +1027,7 @@ async def api_preserve(
             yield _maybe_up(out, upscale), 0, f"Preserved · {skymod.SKIES[k][0]} · {info['fidelity']:g}% unchanged", "preserve-exactly (no AI repaint)"
     steps_ = pipeline.ENGINES[engine]["steps"] if engine in pipeline.ENGINES else 25
     res = _start_simple_job({"kind": "preserve", "object": "preserve", "source": f"{sid}_crop.png", "looks": ",".join(wanted)},
-                            len(wanted) * ((ai_sky + ai_trees) * steps_ if (ai_sky or ai_trees) else 1), "Preserving your model", work)
+                            len(wanted) * ((ai_sky + ai_trees) * steps_ if (ai_sky or ai_trees) else 1), "Preserving your model", work, charged)
     return {"job_id": res["job_id"] if isinstance(res, dict) and "job_id" in res else res, "source_id": sid}
 
 
@@ -1011,7 +1226,7 @@ async def api_sky_swap(
 
 
 # ---------- material library ----------
-MATDIR = OUT / "materials"; MATDIR.mkdir(exist_ok=True)
+MATDIR = UserPath(OUT_ROOT, "materials")
 
 
 def _material_image(mid):
@@ -1092,7 +1307,7 @@ async def api_glass(
 
 
 # ---------- named surfaces (saved selections) ----------
-SURFDIR = OUT / "surfaces"; SURFDIR.mkdir(exist_ok=True)
+SURFDIR = UserPath(OUT_ROOT, "surfaces")
 
 
 @app.get("/api/surfaces")
@@ -1138,7 +1353,7 @@ def sheet(job_id: str, index: int):
     from fastapi.responses import Response
     h = next((x for x in _read_history() if x["id"] == job_id), None)
     if not h and job_id in JOBS:
-        j = JOBS[job_id]; h = {"settings": j["settings"], "options": j["options"], "input_url": j.get("input_url", "")}
+        j = _own_job(job_id); h = {"settings": j["settings"], "options": j["options"], "input_url": j.get("input_url", "")}
     if not h or not (0 <= index < len(h["options"])):
         raise HTTPException(404, "Unknown render")
     pg = _sheet_page(h, h["options"][index])
@@ -1269,7 +1484,7 @@ async def api_scatter(
 
 
 # ---------- server-side projects ----------
-PROJDIR = OUT / "projects"; PROJDIR.mkdir(exist_ok=True)
+PROJDIR = UserPath(OUT_ROOT, "projects")
 
 
 def _proj_read(pid):
@@ -1326,11 +1541,16 @@ def projects_delete(pid: str):
 
 
 # ---------- client review links ----------
-REVDIR = OUT / "reviews"; REVDIR.mkdir(exist_ok=True)
+REVDIR = UserPath(OUT_ROOT, "reviews")
+REVINDEX = OUT_ROOT / "review_index"; REVINDEX.mkdir(exist_ok=True)      # token -> owner, so public links find the right folder
 
 
 def _rev_read(token):
-    f = REVDIR / f"{Path(token).name}.json"
+    tok = Path(token).name
+    ix = REVINDEX / tok
+    if ix.is_file():
+        CURRENT_USER.set(ix.read_text().strip())          # public link: work in the owner's folder for the rest of this request
+    f = REVDIR / f"{tok}.json"
     if not f.is_file() or len(Path(token).name) != 20:
         raise HTTPException(404, "This review link does not exist")
     return json.loads(f.read_text())
@@ -1356,6 +1576,7 @@ def _make_review(title, opts, input_url="", intro=""):
     d = {"token": uuid.uuid4().hex[:20], "title": title[:120], "intro": intro[:1000], "options": clean, "versions": [],
          "input": inp if inp and (OUT / inp).is_file() else "", "comments": [], "votes": {}, "created": time.time()}
     _rev_write(d)
+    (REVINDEX / d["token"]).write_text(CURRENT_USER.get())
     return {"token": d["token"], "url": f"/review/{d['token']}"}
 
 
@@ -1482,7 +1703,7 @@ def reviews_resolve(token: str, index: int = Form(...)):
 
 @app.delete("/api/reviews/{token}")
 def reviews_delete(token: str):
-    (REVDIR / f"{Path(token).name}.json").unlink(missing_ok=True)
+    (REVDIR / f"{Path(token).name}.json").unlink(missing_ok=True); (REVINDEX / Path(token).name).unlink(missing_ok=True)
     return {"ok": True}
 
 
