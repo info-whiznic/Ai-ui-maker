@@ -884,3 +884,50 @@ def test_glass_lock_wood_arches_become_glass():
     c = np.array(out)[260, 110]
     assert c.astype(int).sum() < 330 and abs(int(c[0]) - int(c[2])) < 40      # dark, blue-grey, not brown
     assert finish.glass_lock(Image.new("RGB", (200, 200), (200, 200, 200)), Image.new("RGB", (200, 200), (200, 200, 200)))[1] == 0
+
+
+def _building_img():
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (400, 400), (120, 180, 230)); d = ImageDraw.Draw(im)
+    d.rectangle((80, 120, 320, 380), fill=(190, 150, 110)); d.rectangle((120, 180, 160, 260), fill=(60, 60, 70)); d.rectangle((0, 380, 400, 400), fill=(90, 90, 90))
+    d.text((200, 300), "PLATE", fill=(20, 20, 20))
+    return im
+
+
+def test_preserve_keeps_building_pixels():
+    import numpy as np
+    from app import preserve
+    src = _building_img()
+    out, info = preserve.preserve(src, "day", relight=0.0, shadow=False, glass=0.0, polish=0.0)
+    assert info["fidelity"] > 98                       # nothing but the sky changed
+    assert np.abs(np.array(out)[300, 250].astype(int) - np.array(src)[300, 250].astype(int)).max() < 3
+    assert np.abs(np.array(out)[20, 20].astype(int) - np.array(src)[20, 20].astype(int)).max() > 20    # sky did change
+    out2, info2 = preserve.preserve(src, "dusk")        # with relight/shadow it still reports honestly
+    assert 0 < info2["fidelity"] <= 100 and info2["notes"]
+
+
+def test_preserve_endpoint_and_licences():
+    import io, time
+    from fastapi.testclient import TestClient
+    from app.main import app
+    c = TestClient(app)
+    b = io.BytesIO(); _building_img().save(b, "PNG")
+    r = c.post("/api/preserve", files={"image": ("a.png", b.getvalue(), "image/png")}, data={"looks": "day,dusk"})
+    assert r.status_code == 200, r.text
+    jid = r.json()["job_id"]
+    for _ in range(100):
+        j = c.get(f"/api/jobs/{jid}").json()
+        if j["status"] in ("done", "error"): break
+        time.sleep(0.2)
+    assert j["status"] == "done" and len(j["options"]) == 2 and "unchanged" in j["options"][0]["label"]
+    lic = c.get("/api/licenses").json()
+    assert lic["models"] and all(m["verified"] for m in lic["models"]) and lic["all_commercial_ok"]
+    assert c.post("/api/preserve", data={"looks": "day"}).status_code == 400
+
+
+def test_licence_flags_unverified_custom_model(monkeypatch):
+    from app import licenses, pipeline
+    monkeypatch.setitem(pipeline.ENGINES["sd15"], "base", "someone/custom-model")
+    r = licenses.report()
+    row = [m for m in r["models"] if m["id"] == "someone/custom-model"][0]
+    assert row["verified"] is False and not r["all_commercial_ok"]

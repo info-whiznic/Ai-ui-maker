@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-from . import edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
+from . import preserve as preservemod, edges as edgemod, finish as finishmod, glass as glassmod, matchmat, materials, relight as relightmod, shadows, starter, pipeline, scoring, segment, sky as skymod, warp
 from . import presets as presetmod
 from .presets import CLEAN_NEG, BASE, COMBOS, LIGHTING, OBJECTS, OBJECT_NEGATIVE, object_prompt, EXTRAS, NEGATIVE, PRESETS, TEXTURES, build_custom, merge_custom
 
@@ -655,6 +655,45 @@ async def apply_texture(
         progress(job["total"])
         yield _maybe_up(out, upscale), 0, "Your texture", f"texture pasted ({'perspective' if perspective else mode})"
     return _start_simple_job({"kind": "inpaint", "object": "texture", "source": name}, 1, "Applying texture", work)
+
+
+@app.get("/api/licenses")
+def api_licenses():
+    from . import licenses
+    return licenses.report()
+
+
+@app.post("/api/preserve")
+async def api_preserve(
+    image: UploadFile = File(None), source_id: str = Form(""),
+    looks: str = Form("day,golden,dusk"), relight: float = Form(0.35), shadow: int = Form(1),
+    glass: float = Form(0.3), polish: float = Form(0.25), autocrop: int = Form(0), upscale: int = Form(0),
+):
+    """Preserve-exactly mode: no AI repaint. Sky, light, shadow and glass reflections change; the building's pixels stay."""
+    if image is not None and image.filename:
+        sid = uuid.uuid4().hex[:10]
+        Image.open(io.BytesIO(await image.read())).convert("RGB").save(OUT / f"{sid}_input.png")
+    elif source_id and (OUT / f"{Path(source_id).name}_input.png").exists():
+        sid = Path(source_id).name
+    else:
+        raise HTTPException(400, "Upload an input image first.")
+    src = Image.open(OUT / f"{sid}_input.png").convert("RGB")
+    if max(src.size) > 4000:
+        src.thumbnail((4000, 4000), Image.LANCZOS)
+    if autocrop:
+        src = src.crop(pipeline.auto_crop_box(src))
+    src.save(OUT / f"{sid}_crop.png")
+    wanted = [k for k in looks.split(",") if k in skymod.SKIES][:5] or ["day"]
+
+    def work(progress, job):
+        for k in wanted:
+            out, info = preservemod.preserve(src, k, relight, bool(shadow), max(0.0, min(glass, 1.0)), max(0.0, min(polish, 1.0)))
+            job["notes"] = info["notes"]
+            progress(job["total"] / len(wanted))
+            yield _maybe_up(out, upscale), 0, f"Preserved · {skymod.SKIES[k][0]} · {info['fidelity']:g}% unchanged", "preserve-exactly (no AI repaint)"
+    res = _start_simple_job({"kind": "preserve", "object": "preserve", "source": f"{sid}_crop.png", "looks": ",".join(wanted)},
+                            len(wanted), "Preserving your model", work)
+    return {"job_id": res["job_id"] if isinstance(res, dict) and "job_id" in res else res, "source_id": sid}
 
 
 @app.post("/api/restore")
