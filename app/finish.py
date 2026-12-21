@@ -313,7 +313,7 @@ def _opening_contrast(lab, box, kind):
 
 
 def _detect_kind(M, w0, h0, kind, lab=None):
-    cands = []
+    cands = []; loose = []
     aspects = (1.8, 2.3, 2.9, 3.6) if kind == "pointed" else (1.2, 1.5, 1.9, 2.4)
     for w in range(max(8, int(w0 * 0.045)), int(w0 * 0.14) + 1, 3):
         for asp in aspects:
@@ -322,6 +322,8 @@ def _detect_kind(M, w0, h0, kind, lab=None):
             T = _arch_template(w, h, kind=kind); sc = 1 - cv2.matchTemplate(M, T, cv2.TM_CCORR) / T.sum()
             ys, xs = np.where(sc < 0.08)
             cands += [(x, y, w, h, float(sc[y, x])) for y, x in zip(ys, xs)]
+            ys, xs = np.where((sc >= 0.08) & (sc < 0.15))        # outlines partly hidden (end arches, door arch): only used to complete a row
+            loose += [(x, y, w, h, float(sc[y, x])) for y, x in zip(ys, xs)]
     if lab is not None:                       # only openings that really differ from the wall around them may compete
         good, tried = [], 0
         for c in sorted(cands, key=lambda c: -(c[2] * c[3]))[:6000]:
@@ -360,6 +362,18 @@ def _detect_kind(M, w0, h0, kind, lab=None):
             if (abs((k[1] + k[3]) - sill) <= 0.06 * h0 and 0.45 <= k[2] / mw <= 1.5 and 0.5 <= k[3] / mh <= 1.6
                     and -0.1 * mw <= gap <= 1.3 * mw and (lab is None or _opening_contrast(lab, k, kind) >= 9)):
                 best = best + [k]; scores.setdefault(k, 0.1)
+        if lab is not None and loose:      # second chance for end arches whose outline is only partly visible: must differ clearly from the wall
+            mw = float(np.median([k[2] for k in best])); mh = float(np.median([k[3] for k in best])); sill = float(np.median([k[1] + k[3] for k in best]))
+            near = [c for c in loose if abs((c[1] + c[3]) - sill) <= 0.06 * h0 and 0.45 <= c[2] / mw <= 1.5 and 0.45 <= c[3] / mh <= 1.6]
+            for c in sorted(near, key=lambda c: c[4])[:400]:
+                k = c[:4]
+                gap = min(max(k[0] - (b[0] + b[2]), b[0] - (k[0] + k[2])) for b in best)
+                if not (-0.1 * mw <= gap <= 1.3 * mw):
+                    continue
+                if any(min(k[0] + k[2], b[0] + b[2]) - max(k[0], b[0]) > 0.15 * min(k[2], b[2]) for b in best):
+                    continue
+                if _opening_contrast(lab, k, kind) >= 14:
+                    best = best + [k]; scores.setdefault(k, 0.12)
     return sorted(best, key=lambda k: k[0]), (float(np.mean([scores[k] for k in best])) if best else 1.0)
 
 

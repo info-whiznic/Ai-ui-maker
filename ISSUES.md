@@ -124,3 +124,8 @@ Still open:
 - Results: SketchUp "Sweet Home": gate right, plate right (box slightly tall). Moliya render: plate right (box a bit wide), gate found (box grown to the whole door; not re-checked after the last size cap). Apartment: left arched door as "gate", the small house-number plate as "plate" (both plausible). Massing sketch: nothing suggested (correct).
 - ~15-20 s per picture on CPU (about 60 s with the model's first load); needs internet once to download the ~600 MB model. Not tested on GPU. Always a suggestion: the plate often has a box bigger than the lettering.
 - The browser button was only checked for loading without errors in mock mode (the model is not run there); the paint-on-canvas step has not been clicked through.
+
+## Small arches on the SketchUp input (round 9, item 9)
+- Cause: the two end arches (a smaller left one, the door arch on the right) have outlines only partly visible, so their outline match scored 0.09-0.12 against a 0.08 limit.
+- Fix: a second chance in `finish._detect_kind`: weaker matches (up to 0.15) may only complete a row of arches already found (same sill line, similar size, next to the row, not overlapping) and must differ clearly from the wall (contrast 14+).
+- Result: SketchUp input 3 of 5 -> 5 of 5; apartment input 6; massing sketch still 0. The boxes sit roughly on the openings (left box a bit short, right box covers the arch top as well as the door): good enough for glass lighting, check by eye before relying on exact edges.
