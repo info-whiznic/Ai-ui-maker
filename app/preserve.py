@@ -14,14 +14,14 @@ from . import finish, lights as lights_mod, segment, shadows, sky as skymod, gla
 _ARCH_CACHE = {}
 
 
-def _arches_cached(img):
+def _arches_cached(img, strict=0.5):
     """Arch detection is the slow part (seconds) and identical for every look of the same picture: remember the last few."""
     import hashlib
-    key = (img.size, hashlib.md5(img.convert("RGB").tobytes()).hexdigest())
+    key = (img.size, hashlib.md5(img.convert("RGB").tobytes()).hexdigest(), round(strict, 2))
     if key not in _ARCH_CACHE:
         if len(_ARCH_CACHE) >= 4:
             _ARCH_CACHE.pop(next(iter(_ARCH_CACHE)))
-        boxes, kind = finish.detect_arches(img, return_kind=True)
+        boxes, kind = finish.detect_arches(img, return_kind=True, strict=strict)
         if len(boxes) < 3:          # a real arched facade has a row of 3+; one or two matches are usually stairs, roof lines or trim
             boxes, kind = [], None
         _ARCH_CACHE[key] = (boxes, kind)
@@ -48,7 +48,7 @@ def fidelity(src, out, mask=None, tol=24):
     return round(float((d < tol).mean() * 100), 1), round(float(d.mean()), 1)
 
 
-def preserve(img, look="day", relight=0.35, shadow=True, glass=0.3, polish=0.25, keep_sky=False, lights=0.0):
+def preserve(img, look="day", relight=0.35, shadow=True, glass=0.3, polish=0.25, keep_sky=False, lights=0.0, strict=0.5):
     """Returns (image, info dict). `relight` 0 keeps the facade colours untouched, 1 matches the sky's mood fully."""
     img = img.convert("RGB")
     info = {"notes": []}
@@ -67,7 +67,7 @@ def preserve(img, look="day", relight=0.35, shadow=True, glass=0.3, polish=0.25,
         info["notes"].append("Sun and ground shadow added.")
     if glass > 0:
         try:
-            boxes, kind = _arches_cached(img)
+            boxes, kind = _arches_cached(img, strict)
         except Exception:
             boxes, kind = [], None
         if boxes:

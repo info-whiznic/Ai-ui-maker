@@ -312,7 +312,9 @@ def _opening_contrast(lab, box, kind):
     return float(np.linalg.norm(lab[inn > 0].mean(0) - lab[ring > 0].mean(0)))
 
 
-def _detect_kind(M, w0, h0, kind, lab=None):
+def _detect_kind(M, w0, h0, kind, lab=None, strict=0.5):
+    thr = 0.08 * (1.5 - strict); cf = 0.5 + strict            # strict 0.5 = the tuned defaults; higher = fewer, surer arches
+
     cands = []; loose = []
     aspects = (1.8, 2.3, 2.9, 3.6) if kind == "pointed" else (1.2, 1.5, 1.9, 2.4)
     for w in range(max(8, int(w0 * 0.045)), int(w0 * 0.14) + 1, 3):
@@ -320,15 +322,15 @@ def _detect_kind(M, w0, h0, kind, lab=None):
             h = int(w * asp)
             if h >= h0 * 0.33: continue                      # an opening is a fraction of the facade, never most of it
             T = _arch_template(w, h, kind=kind); sc = 1 - cv2.matchTemplate(M, T, cv2.TM_CCORR) / T.sum()
-            ys, xs = np.where(sc < 0.08)
+            ys, xs = np.where(sc < thr)
             cands += [(x, y, w, h, float(sc[y, x])) for y, x in zip(ys, xs)]
-            ys, xs = np.where((sc >= 0.08) & (sc < 0.15))        # outlines partly hidden (end arches, door arch): only used to complete a row
+            ys, xs = np.where((sc >= thr) & (sc < thr * 1.9))        # outlines partly hidden (end arches, door arch): only used to complete a row
             loose += [(x, y, w, h, float(sc[y, x])) for y, x in zip(ys, xs)]
     if lab is not None:                       # only openings that really differ from the wall around them may compete
         good, tried = [], 0
         for c in sorted(cands, key=lambda c: -(c[2] * c[3]))[:6000]:
             con = _opening_contrast(lab, c[:4], kind)
-            if con >= 9: good.append((c, con))
+            if con >= 9 * cf: good.append((c, con))
             if len(good) >= 600: break
         good.sort(key=lambda t: -(min(t[1], 45.0) * (t[0][2] * t[0][3]) ** 0.5))   # clear contrast first, bigger breaks ties
         cands = [t[0] for t in good]
@@ -348,8 +350,8 @@ def _detect_kind(M, w0, h0, kind, lab=None):
                and 0.6 <= k[3] / ref[3] <= 1.6 and 0.65 <= k[2] / ref[2] <= 1.5]
         if lab is not None:                  # drop look-alikes that are not a different surface from their surroundings
             con = {k: _opening_contrast(lab, k, kind) for k in grp}
-            grp = [k for k in grp if con[k] >= 6]
-            if not grp or np.mean([con[k] for k in grp]) < 14: continue
+            grp = [k for k in grp if con[k] >= 6 * cf]
+            if not grp or np.mean([con[k] for k in grp]) < 14 * cf: continue
         grp = sorted(grp, key=lambda k: k[0])
         if any(min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]) > 0.3 * min(a[2], b[2]) for a, b in zip(grp, grp[1:])):
             continue         # arches in a row stand side by side; boxes sitting on top of each other are stair/roof lines, not openings
@@ -360,7 +362,7 @@ def _detect_kind(M, w0, h0, kind, lab=None):
             if k in best: continue
             gap = min(max(k[0] - (b[0] + b[2]), b[0] - (k[0] + k[2])) for b in best)
             if (abs((k[1] + k[3]) - sill) <= 0.06 * h0 and 0.45 <= k[2] / mw <= 1.5 and 0.5 <= k[3] / mh <= 1.6
-                    and -0.1 * mw <= gap <= 1.3 * mw and (lab is None or _opening_contrast(lab, k, kind) >= 9)):
+                    and -0.1 * mw <= gap <= 1.3 * mw and (lab is None or _opening_contrast(lab, k, kind) >= 9 * cf)):
                 best = best + [k]; scores.setdefault(k, 0.1)
         if lab is not None and loose:      # second chance for end arches whose outline is only partly visible: must differ clearly from the wall
             mw = float(np.median([k[2] for k in best])); mh = float(np.median([k[3] for k in best])); sill = float(np.median([k[1] + k[3] for k in best]))
@@ -372,12 +374,12 @@ def _detect_kind(M, w0, h0, kind, lab=None):
                     continue
                 if any(min(k[0] + k[2], b[0] + b[2]) - max(k[0], b[0]) > 0.15 * min(k[2], b[2]) for b in best):
                     continue
-                if _opening_contrast(lab, k, kind) >= 14:
+                if _opening_contrast(lab, k, kind) >= 14 * cf:
                     best = best + [k]; scores.setdefault(k, 0.12)
     return sorted(best, key=lambda k: k[0]), (float(np.mean([scores[k] for k in best])) if best else 1.0)
 
 
-def detect_arches(img, min_count=2, max_found=10, kind="auto", return_kind=False):
+def detect_arches(img, min_count=2, max_found=10, kind="auto", return_kind=False, strict=0.5):
     """Find arch openings (kind "pointed", "round" or "auto"). Returns [(x, y, w, h)] in image pixels, left to
     right (and the kind when return_kind). Edge-map outline matching; keeps the biggest row of similar arches that
     share a sill line, so a single stray match is dropped. May return [] when there are none."""
@@ -389,7 +391,7 @@ def detect_arches(img, min_count=2, max_found=10, kind="auto", return_kind=False
     M = (cv2.distanceTransform((cv2.Canny(g, 30, 90) == 0).astype(np.uint8), cv2.DIST_L2, 3) <= 1.5).astype(np.float32)
     kinds = ["pointed", "round"] if kind == "auto" else [kind]
     lab = cv2.cvtColor(small, cv2.COLOR_RGB2LAB).astype(np.float32)
-    res = {k: _detect_kind(M, w0, h0, k, lab) for k in kinds}
+    res = {k: _detect_kind(M, w0, h0, k, lab, float(np.clip(strict, 0.0, 1.0))) for k in kinds}
     qual = {k: v[1] for k, v in res.items()}; res = {k: v[0] for k, v in res.items() if len(v[0]) >= min_count}
     if not res: return ([], None) if return_kind else []
     k = "pointed" if "pointed" in res else next(iter(res))                     # gothic first: round outlines also fit plain pilasters

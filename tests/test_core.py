@@ -1305,7 +1305,7 @@ def test_grade_sky_recolours_blue_ai_sky_to_golden():
 def test_suggest_parts_endpoint_uses_detector(client, monkeypatch):
     import io
     from app import parts
-    monkeypatch.setattr(parts, "suggest", lambda im: [{"kind": "gate", "box": [100, 600, 200, 300], "score": 0.9},
+    monkeypatch.setattr(parts, "suggest", lambda im, strict=0.5: [{"kind": "gate", "box": [100, 600, 200, 300], "score": 0.9},
                                                       {"kind": "plate", "box": [20, 700, 60, 40], "score": 0.8}])
     b = io.BytesIO(); _building_img().save(b, "PNG")
     sid = client.post("/api/walkthrough", files={"image": ("a.png", b.getvalue(), "image/png")}, data={"seconds": "2", "width": "480"}).json()["source_id"]
@@ -1368,3 +1368,19 @@ def test_night_lights_light_windows_only_at_night():
     assert a[300, 160, 0] > a[300, 160, 2] + 15 and any("lit from inside" in n for n in notes)       # warm: red above blue
     same, n2 = lights.apply(im, "day", 0.8, src=im); assert n2 == [] and np.array(same).tolist() == np.array(im).tolist()
     assert lights.apply(im, "night", 0.0, src=im)[1] == []
+
+
+def test_strictness_changes_detection_and_is_passed_through(client, monkeypatch):
+    import io
+    from app import finish, parts
+    from app import main as M
+    seen = {}
+    monkeypatch.setattr(finish, "detect_arches", lambda im, **kw: (seen.update(kw) or ([], None)))
+    b = io.BytesIO(); _building_img().save(b, "PNG")
+    sid = client.post("/api/walkthrough", files={"image": ("a.png", b.getvalue(), "image/png")}, data={"seconds": "2", "width": "480"}).json()["source_id"]
+    client.post("/api/detect_arches", data={"source": f"{sid}_input.png", "strict": "0.9"})
+    assert abs(seen.get("strict", 0) - 0.9) < 1e-6
+    got = {}
+    monkeypatch.setattr(parts, "suggest", lambda im, strict=0.5: (got.update(s=strict) or []))
+    client.post("/api/suggest_parts", data={"source_id": sid, "strict": "2"}); assert got["s"] == 1.0                 # clamped
+    assert parts.MIN_SCORE + 0.3 * (0.9 - 0.5) > parts.MIN_SCORE

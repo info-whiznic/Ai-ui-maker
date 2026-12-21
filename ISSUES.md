@@ -135,3 +135,8 @@ Still open:
 - Checked in a browser (mock mode) and by rendering the PDF pages; 3 new tests (validation, per-user separation, public review uses the owner's brand).
 - Not done: custom fonts, a branded login screen, a custom domain for review links (they use the server's address), branding the video/GIF, per-project (not per-user) branding. A very small or low-contrast logo is shown as uploaded: no automatic checks.
 - Accent colour is applied to the review page header bar, buttons and the PDF accent bar; text colour on buttons switches to white for dark accents.
+
+## Night glow, strictness, handles (round 10)
+- **Night/dusk lights** (`app/lights.py`, slider "window glow and lamps"): windows that look like glass (neutral/bluish, solid blocks) glow from inside with a soft spill on the wall; bright warm spots already in the picture bloom. Works best on flat-glass models (SketchUp: all 5 arches lit). On finished renders with reflective glass (Moliya) and small-window facades (apartment) it finds few or no panes, so little changes. Also used for the night frame of the video. Not AI: it will not invent lamps that are not there.
+- **Detection strictness** slider (default 50 % = previous behaviour) for arches (Preserve glass, `/api/detect_arches`) and gate/plate suggestions. Not strictly monotonic on every picture (arch kind auto-choice can flip): on the SketchUp crop 0-100 % gave 5,5,5,3,4 arches.
+- **Draggable boxes**: the gate/plate suggestion now shows editable boxes (move, resize), then "Paint these boxes". Checked with a scripted drag in mock mode only.
